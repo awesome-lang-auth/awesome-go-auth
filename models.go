@@ -258,13 +258,6 @@ type MagicLinkSendInput struct {
 
 type MagicLinkVerifyInput struct {
 	Token string
-	// FirstFactors is the first factor of the challenge this call completes,
-	// TempTokenSubject.AuthMethods of the verified step-up token: set it on the
-	// step-up branch (mode "2fa") only, as the adapters do. The session's amr is
-	// FirstFactors followed by AMREmail. Nothing checks it — the service cannot tell
-	// the two branches apart — so it is the caller's assertion; a caller that
-	// is not completing a verified challenge leaves it nil.
-	FirstFactors []string
 }
 
 type SMSCodeSendInput struct {
@@ -278,13 +271,6 @@ type SMSCodeVerifyInput struct {
 	Email    string
 	TenantID string
 	Code     string
-	// FirstFactors is the first factor of the challenge this call completes,
-	// TempTokenSubject.AuthMethods of the verified step-up token: set it on the
-	// step-up branch (mode "2fa") only, as the adapters do. The session's amr is
-	// FirstFactors followed by AMRSMS (on its own, a code login: ["sms"]). Nothing checks it — the service cannot tell
-	// the two branches apart — so it is the caller's assertion; a caller that
-	// is not completing a verified challenge leaves it nil.
-	FirstFactors []string
 }
 
 type ChangePasswordInput struct {

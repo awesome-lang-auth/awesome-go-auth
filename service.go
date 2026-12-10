@@ -1285,6 +1285,20 @@ func (s *Service) SendSMSCode(ctx context.Context, in SMSCodeSendInput) (string,
 }
 
 func (s *Service) VerifySMSCode(ctx context.Context, in SMSCodeVerifyInput) (User, AuthTokens, error) {
+	return s.verifySMSCode(ctx, in, []string{AMRSMS})
+}
+
+// CompleteSMSChallenge spends an SMS code against a verified step-up token's
+// subject and opens the session: POST <prefix>/sms/verify in mode "2fa". The
+// session's amr is the subject's first factor followed by AMRSMS — ["pwd","sms"]
+// after a password login. As with CompleteTOTPChallenge, the first factor can
+// only come from a subject Service.VerifyTempToken returned.
+func (s *Service) CompleteSMSChallenge(ctx context.Context, subject TempTokenSubject, code string) (User, AuthTokens, error) {
+	in := SMSCodeVerifyInput{UserID: subject.UserID, TenantID: subject.TenantID, Code: code}
+	return s.verifySMSCode(ctx, in, withMethod(subject.AuthMethods, AMRSMS))
+}
+
+func (s *Service) verifySMSCode(ctx context.Context, in SMSCodeVerifyInput, amr []string) (User, AuthTokens, error) {
 	ss, ok := s.users.(SMSStore)
 	if !ok {
 		return User{}, AuthTokens{}, ErrFeatureNotSupported
@@ -1297,7 +1311,7 @@ func (s *Service) VerifySMSCode(ctx context.Context, in SMSCodeVerifyInput) (Use
 	if err != nil {
 		return User{}, AuthTokens{}, err
 	}
-	tokens, sessionID, err := s.issueSession(ctx, matched, withMethod(in.FirstFactors, AMRSMS))
+	tokens, sessionID, err := s.issueSession(ctx, matched, amr)
 	if err != nil {
 		return User{}, AuthTokens{}, err
 	}

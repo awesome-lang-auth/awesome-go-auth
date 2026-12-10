@@ -129,8 +129,7 @@ func (a *Adapter) MagicLinkVerify(w http.ResponseWriter, r *http.Request) {
 		// ids here — after VerifyMagicLink returned — would answer 401 on the wire
 		// and still leave the link's owner with a session they never asked for. The
 		// link is consumed either way, as in the reference.
-		in.FirstFactors = subject.AuthMethods
-		_, tokens, err = a.auth.VerifyMagicLinkForUser(r.Context(), in, subject.UserID)
+		_, tokens, err = a.auth.CompleteMagicLinkChallenge(r.Context(), subject, in.Token)
 	} else {
 		_, tokens, err = a.auth.VerifyMagicLink(r.Context(), in)
 	}
@@ -204,19 +203,25 @@ func (a *Adapter) SMSVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID, tenantID := strings.TrimSpace(req.UserID), req.TenantID
-	var first []string
+	var stepUp *auth.TempTokenSubject
 	if auth.TwoFactorMode(req.Mode) {
 		subject, herr, ok := a.auth.StepUpSubject(req.TempToken, auth.HTTPErrTempTokenRequired, auth.HTTPErrInvalidTempToken)
 		if !ok {
 			auth.WriteHTTPError(w, herr)
 			return
 		}
-		userID, tenantID, first = subject.UserID, subject.TenantID, subject.AuthMethods
+		stepUp = &subject
 	} else if userID == "" {
 		auth.WriteHTTPError(w, auth.HTTPErrUserIDRequired)
 		return
 	}
-	_, tokens, err := a.auth.VerifySMSCode(r.Context(), auth.SMSCodeVerifyInput{UserID: userID, TenantID: tenantID, Code: req.Code, FirstFactors: first})
+	var tokens auth.AuthTokens
+	var err error
+	if stepUp != nil {
+		_, tokens, err = a.auth.CompleteSMSChallenge(r.Context(), *stepUp, req.Code)
+	} else {
+		_, tokens, err = a.auth.VerifySMSCode(r.Context(), auth.SMSCodeVerifyInput{UserID: userID, TenantID: tenantID, Code: req.Code})
+	}
 	if err != nil {
 		auth.WriteHTTPError(w, auth.SMSVerifyHTTPError(err))
 		return

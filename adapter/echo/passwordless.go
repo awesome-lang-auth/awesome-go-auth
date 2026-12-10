@@ -89,8 +89,7 @@ func (ad *Adapter) magicLinkVerify(c echo.Context) error {
 		// The service compares the ids, so a link belonging to another user is
 		// refused before any session exists; comparing them here would answer 401
 		// and still leave the owner with a session.
-		in.FirstFactors = subject.AuthMethods
-		_, tokens, err = ad.auth.VerifyMagicLinkForUser(c.Request().Context(), in, subject.UserID)
+		_, tokens, err = ad.auth.CompleteMagicLinkChallenge(c.Request().Context(), subject, in.Token)
 	} else {
 		_, tokens, err = ad.auth.VerifyMagicLink(c.Request().Context(), in)
 	}
@@ -172,19 +171,25 @@ func (ad *Adapter) smsVerify(c echo.Context) error {
 		return nil
 	}
 	userID, tenantID := strings.TrimSpace(req.UserID), req.TenantID
-	var first []string
+	var stepUp *auth.TempTokenSubject
 	if auth.TwoFactorMode(req.Mode) {
 		subject, herr, ok := ad.auth.StepUpSubject(req.TempToken, auth.HTTPErrTempTokenRequired, auth.HTTPErrInvalidTempToken)
 		if !ok {
 			auth.WriteHTTPError(c.Response(), herr)
 			return nil
 		}
-		userID, tenantID, first = subject.UserID, subject.TenantID, subject.AuthMethods
+		stepUp = &subject
 	} else if userID == "" {
 		auth.WriteHTTPError(c.Response(), auth.HTTPErrUserIDRequired)
 		return nil
 	}
-	_, tokens, err := ad.auth.VerifySMSCode(c.Request().Context(), auth.SMSCodeVerifyInput{UserID: userID, TenantID: tenantID, Code: req.Code, FirstFactors: first})
+	var tokens auth.AuthTokens
+	var err error
+	if stepUp != nil {
+		_, tokens, err = ad.auth.CompleteSMSChallenge(c.Request().Context(), *stepUp, req.Code)
+	} else {
+		_, tokens, err = ad.auth.VerifySMSCode(c.Request().Context(), auth.SMSCodeVerifyInput{UserID: userID, TenantID: tenantID, Code: req.Code})
+	}
 	if err != nil {
 		auth.WriteHTTPError(c.Response(), auth.SMSVerifyHTTPError(err))
 		return nil

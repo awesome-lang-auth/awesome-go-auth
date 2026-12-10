@@ -34,8 +34,12 @@ in again.
   middleware and `UserFromRS256Claims` (also for a remote issuer's OIDC claims).
 - **`Auth.CompleteTOTPChallenge(ctx, TempTokenSubject, code)`**, what
   `POST /2fa/verify` now calls; **`TempTokenSubject.AuthMethods`**;
-  **`SMSCodeVerifyInput.FirstFactors`** and **`MagicLinkVerifyInput.FirstFactors`**,
-  set by the adapters on the mode-2fa branch from the verified step-up token.
+  **`Auth.CompleteSMSChallenge(ctx, TempTokenSubject, code)`** and
+  **`Auth.CompleteMagicLinkChallenge(ctx, TempTokenSubject, token)`**, what
+  `POST /sms/verify` and `POST /magic-link/verify` call in mode `2fa`. The first
+  factor ahead of the second comes only from a verified step-up token's
+  subject; `VerifySMSCode` and `VerifyMagicLinkForUser` take none and prove the
+  code or link alone (`["sms"]`, `["email"]`).
 - Constants `AMRPassword`, `AMROTP`, `AMRSMS`, `AMREmail`, `AMROAuth`,
   `ClaimAMR`, `ClaimAuthTime`. Deviation
   `access-token-carries-amr-and-auth-time`.
