@@ -626,6 +626,89 @@ revision the whole contract was extracted from.
   term can only ever remove an option that would have failed; a deployment whose
   store implements the capability sees the reference's list.
 
+### `link-verify` with `loginAfterLinking` asks for the second factor
+
+`link-verify-asks-for-the-second-factor`
+
+- **Surface**: `POST <prefix>/link-verify` with `loginAfterLinking: true`.
+- **This port**: Links the account and then, when the account needs a second
+  factor (an enrolled TOTP, the per-user `require2FA`, or `Config.Require2FA`),
+  answers `POST /login`'s challenge —
+  `200 {"requiresTwoFactor":true,"tempToken":…,"available2faMethods":[…]}`, or
+  the `403` `2FA_SETUP_REQUIRED` body — and opens no session. An account with no
+  second factor gets the session as before.
+- **The reference**: Calls `issueTokens` for every account once the link is
+  written, so the emailed token alone opens a session on an account with TOTP
+  enabled (`auth.router.ts:1586-1588`).
+- **Why**: The emailed token proves the mailbox, which is one factor; an account
+  that enrolled a second one is signed in through this route without it
+  otherwise. Both answers are bodies a client already handles on `POST /login`.
+
+### `link-verify` can ask for the account's second contact before linking
+
+`link-verify-second-contact`
+
+- **Surface**: `POST <prefix>/link-verify` on the account-conflict path, under
+  `Config.LinkSecondFactor`.
+- **This port**: Off by default. When on, a verified account with a second
+  contact (an enrolled TOTP, or a phone number with SMS configured) is not
+  linked on the emailed token alone: the route answers
+  `403 {"code":"LINK_SECOND_FACTOR_REQUIRED","requiresLinkSecondFactor":true,"available2faMethods":[…],"codeSent":…}`
+  and writes nothing. `{"method":"sms"}` sends the code; `{"method","code"}`
+  with a matching code writes the link and, with `loginAfterLinking`, opens the
+  session. A wrong code answers `401 LINK_SECOND_FACTOR_INVALID` and burns the
+  token. Magic-link is never offered.
+- **The reference**: Links on the emailed token alone; it has no second step on
+  this route (`auth.router.ts:1586-1588`).
+- **Why**: The emailed token proves the mailbox; the second contact proves the
+  account holder, so a mailbox (or a provider account) taken over alone cannot
+  bind a new sign-in identity to the account. An unverified account is claimed
+  instead (its contacts were set by an unproven party).
+
+### Linking on a proof of the address claims an account whose address was unverified
+
+`link-claims-an-unverified-account`
+
+- **Surface**: `POST <prefix>/link-verify` on the account-conflict path, and the
+  OAuth callback under `OnEmailMatch: "link"`.
+- **This port**: When the account the link binds to has never had its address
+  verified, its password hash, reset token, enrolled TOTP, pending email change
+  and every session are removed before the link is written, and the address is
+  marked verified. A claim that cannot complete writes nothing and the token
+  stays valid. Verified accounts and the authenticated `/link-request` path are
+  unchanged.
+- **The reference**: Writes the link and leaves the account as it was, so a
+  password set by whoever registered the address first keeps working on an
+  account its owner has just proven (`auth.router.ts:1579-1585`).
+- **Why**: Pre-registration: somebody registers the owner's address first; the
+  owner later signs in with a provider, proves the mailbox through the emailed
+  token, and receives an account the other party can still sign into, or take
+  back through a pending email change confirmed from their own mailbox. The
+  removal touches only what an unproven holder could have set up, on an account
+  the link has just proven.
+- **Limits**: A phone number is not removed (no store interface writes one).
+  Under `EmailVerificationModeNone` a self-registered address counts as
+  verified, so the claim never runs there; run `strict` beside provider sign-in.
+
+### The OAuth callback's 2FA redirect is built on the state's origin and the mount prefix
+
+`oauth-2fa-redirect-is-built-on-the-conflict-origin`
+
+- **Surface**: `GET <prefix>/oauth/{provider}/callback`, for an account that
+  needs a second factor.
+- **This port**: Redirects to `<siteURL><prefix>/2fa?tempToken=…&methods=…`
+  (`<prefix>/ui/2fa` under `UIEnabled`), with `siteURL` the state's bare origin
+  or the default site URL — the base `/account-conflict` is built on — plus
+  `&code=2FA_SETUP_REQUIRED` when the account must enrol a factor first. The
+  decision is `POST /login`'s, `Config.Require2FA` included.
+- **The reference**: Redirects to `${redirectTo}/auth/2fa?…`, where `redirectTo`
+  is the success redirect with the state's return path already appended and
+  `/auth` is a literal, and asks only of the account's TOTP and `require2FA`
+  (`auth.router.ts:1298-1312`).
+- **Why**: Appending the page to the return path sends the browser to a path
+  that exists nowhere (`/dashboard/auth/2fa`), and the literal `/auth` ignores
+  the mount prefix. The query the page reads is the reference's.
+
 ### `Config.Require2FA` is a deployment-level 2FA policy the reference has no equivalent of
 
 `config-require2fa-is-a-system-policy-term`
@@ -2279,7 +2362,7 @@ release that closes the gap.
 | Stateful sessions | ✅ Implemented | Revocation, rotation, `Config.SessionCheckOn` (`allcalls`/`refresh`/`none`). | — |
 | CSRF protection | ✅ Implemented | `CSRFMiddleware`, double-submit cookie + header, exemption table pinned to the reference. | — |
 | Account management | ✅ Implemented | Register (closable with `HTTPConfig.ClosedRegistration`, the reference's deployment without `onRegister`), invitations for the closed deployment (`WithInvitationStore`; the reference ships the invitation mail and no route, so the routes are this port's — `invitations-are-an-addition`), `UpdateProfile`, `DeleteAccount`, password and email lifecycle. | — |
-| OAuth login + account linking | ✅ Implemented | Signed state, PKCE, single-use nonce; Google and GitHub presets, `AdditionalAuthParams` and declarative `ProfileMap`/`MapProfile` for generic providers; `OAuthProvisioning` replaces the reference's abstract `findOrCreateUser` (auto-create, domain allowlist, verified-address demand, `FieldMap`), and the account-conflict flow is complete — stash, the reference's `/account-conflict` redirect, then `/link-request` and `/link-verify`. | — |
+| OAuth login + account linking | ✅ Implemented | Signed state, PKCE, single-use nonce; Google and GitHub presets, `AdditionalAuthParams` and declarative `ProfileMap`/`MapProfile` for generic providers; `OAuthProvisioning` replaces the reference's abstract `findOrCreateUser` (auto-create, domain allowlist, verified-address demand, `FieldMap`), and the account-conflict flow is complete — stash, the reference's `/account-conflict` redirect, then `/link-request` and `/link-verify`. The callback redirects a 2FA-gated account to the 2FA page with no session, as the reference does; `link-verify` asks for the second factor too and claims an unverified account it links to (both beyond the reference). The `/link-request` mail has a delivery-webhook kind, `account-link`. | — |
 | Dynamic email templates + UI i18n fallback | ✅ Implemented | The reference's six template ids with its en/it built-ins, `TemplateStore` overrides rendered under its `{{T.key}}`/`{{key}}` rule, per-request site-URL links and the old-address notice on `/change-email/confirm`. The `welcome` template renders but `POST /register` does not mail it yet (the reference does, `auth.router.ts:719-724`); UI translations are stored and are read by `GET <prefix>/ui/config`, which serves the `config` page for the requested language with the reference's `en` fallback. | — |
 | Custom token claims | ✅ Implemented | `Config.BuildTokenClaims` hook, plus `StaticClaims`/`UserFieldClaims`/`ChainClaims` and the synchronous `ClaimsWebhook` (this port's extension); the hook runs at mint time and on `/me`, never in the middleware. | — |
 | Identity Provider (IdP) mode (RS256 + JWKS + resource-server validation) | ✅ Implemented | The token endpoint is `POST`-only, verifies PKCE (`S256` only, downgrade refused) and `redirect_uri`, authenticates clients by `client_secret_basic` or `client_secret_post` (public clients by `client_id` alone, with PKCE mandatory), and implements the `refresh_token` grant — an opaque token issued for `offline_access`, rotated on every use, its whole family revoked on reuse, state in `IDPRefreshTokenStore`, switchable off with `IDPConfig.DisableRefreshTokenGrant`. **Which token pair `token` returns is still an open design decision (upstream plan D-15).** The reference ships no OIDC authorization server, so those four endpoints are this port's own surface rather than a parity item; what the ✅ claims is the row's legend — mounted on all four adapters and covered by the wire conformance suite. Discovery, authorize, token and userinfo are mounted by all four adapters; the signing key, `kid` and published keys are injectable (`IDPConfig.Signer`, `KeyID`, `PublicKeys`, with `ParseRSAPrivateKeyPEM` for the reference's PEM form), authorization codes go through `AuthCodeStore`, and `IssueIdPTokenPair` mints the reference's RS256 pair. Both halves of the JWKS contract are in: `auth.WithIDP` makes all four adapters serve the document at `<prefix>/.well-known/jwks.json` (`IDPConfig.JWKSPath`) with the reference's `Cache-Control` and CORS headers, with `<base>/jwks` kept as a deprecated alias through the 0.x line and removed in v1.0.0; and on the consuming side `JWKSClient` caches a remote JWKS with stale-while-revalidate, `VerifyRS256` verifies a bearer token against it (RS256 pinned before the key lookup, `kid` rotation retried once and rate-limited, `iss` checked), `ResourceServerMiddleware` is wired on all four adapters — bearer against the JWKS, cookie against the local HS256 secret, neither path reading a store — and `HTTPConfig.ResourceServer` unmounts the credential routes. The four OIDC endpoints are mounted from that same `auth.WithIDP` switch at `<prefix>/.well-known/openid-configuration`, `<prefix>/authorize`, `<prefix>/token` and `<prefix>/userinfo`, every method reaching the handler as `(*IDP).RegisterHandlers` has always mounted them, and the wiretest suite covers all four on all four adapters; `HTTPConfig.ResourceServer` unmounts `<prefix>/authorize` and `<prefix>/token` along with the other credential routes and leaves discovery, userinfo and the JWKS document public. `RegisterHandlers` stays for a host that would rather serve them on a mux of its own; doing both at once puts the same endpoints at two URLs, and on a single `http.ServeMux` that is a mount-time panic rather than a split endpoint — on a chi, gin or echo host the adapter and the `RegisterHandlers` mux are different routers, so there is no panic and the endpoints simply end up served twice. | — |

@@ -137,6 +137,12 @@ func (a *Adapter) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		auth.WriteHTTPError(w, auth.OAuthHTTPError(err))
 		return
 	}
+	if result.Challenge != nil {
+		// A 2FA-gated account: no cookies, the 2FA page with the step-up token
+		// (the reference's handleOAuthLogin, auth.router.ts:1987).
+		http.Redirect(w, r, a.cfg.TwoFactorLink(result.ConflictOrigin, *result.Challenge), http.StatusFound)
+		return
+	}
 	cookies := a.cfg.Cookies
 	if cookies.AccessTokenMaxAge <= 0 && result.Tokens.ExpiresIn > 0 {
 		cookies.AccessTokenMaxAge = result.Tokens.ExpiresIn
@@ -221,6 +227,10 @@ func (a *Adapter) linkRequest(w http.ResponseWriter, r *http.Request) {
 type linkVerifyBody struct {
 	Token             string `json:"token"`
 	LoginAfterLinking bool   `json:"loginAfterLinking"`
+	// Method and Code answer a 403 LINK_SECOND_FACTOR_REQUIRED
+	// (auth.Config.LinkSecondFactor).
+	Method string `json:"method"`
+	Code   string `json:"code"`
 }
 
 func (a *Adapter) linkVerify(w http.ResponseWriter, r *http.Request) {
@@ -229,11 +239,23 @@ func (a *Adapter) linkVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.auth.LinkVerify(r.Context(), auth.LinkVerifyInput{
-		Token:             req.Token,
-		LoginAfterLinking: req.LoginAfterLinking,
+		Token:              req.Token,
+		LoginAfterLinking:  req.LoginAfterLinking,
+		SecondFactorMethod: req.Method,
+		SecondFactorCode:   req.Code,
 	})
 	if err != nil {
 		auth.WriteHTTPError(w, auth.OAuthHTTPError(err))
+		return
+	}
+	if result.SecondFactor != nil {
+		auth.WriteLinkSecondFactor(w, *result.SecondFactor)
+		return
+	}
+	if result.Challenge != nil {
+		// loginAfterLinking for an account with a second factor: POST /login's
+		// challenge, and no session.
+		auth.WriteTwoFactorChallenge(w, *result.Challenge)
 		return
 	}
 	if !result.LoggedIn {

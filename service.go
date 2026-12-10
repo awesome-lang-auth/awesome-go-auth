@@ -1270,11 +1270,8 @@ func (s *Service) VerifySMSCode(ctx context.Context, in SMSCodeVerifyInput) (Use
 	if err != nil {
 		return User{}, AuthTokens{}, ErrInvalidCredentials
 	}
-	matched, err := ss.GetUserBySMSCodeHash(ctx, user.ID, user.TenantID, hashToken(in.Code))
-	if err != nil || matched.SMSCodeExpiresAt == nil || s.now().After(matched.SMSCodeExpiresAt.Add(s.cfg.ClockSkew)) {
-		return User{}, AuthTokens{}, ErrInvalidCode
-	}
-	if err := ss.ClearSMSCode(ctx, matched.ID, matched.TenantID); err != nil {
+	matched, err := s.consumeSMSCode(ctx, ss, user, in.Code)
+	if err != nil {
 		return User{}, AuthTokens{}, err
 	}
 	tokens, sessionID, err := s.issueSession(ctx, matched)
@@ -1293,6 +1290,19 @@ func (s *Service) VerifySMSCode(ctx context.Context, in SMSCodeVerifyInput) (Use
 		}
 	})
 	return matched, tokens, nil
+}
+
+// consumeSMSCode checks a code sent by SendSMSCode against the user's stored
+// hash and expiry, and clears it on a match: single use.
+func (s *Service) consumeSMSCode(ctx context.Context, ss SMSStore, user User, code string) (User, error) {
+	matched, err := ss.GetUserBySMSCodeHash(ctx, user.ID, user.TenantID, hashToken(code))
+	if err != nil || matched.SMSCodeExpiresAt == nil || s.now().After(matched.SMSCodeExpiresAt.Add(s.cfg.ClockSkew)) {
+		return User{}, ErrInvalidCode
+	}
+	if err := ss.ClearSMSCode(ctx, matched.ID, matched.TenantID); err != nil {
+		return User{}, err
+	}
+	return matched, nil
 }
 
 func (s *Service) SendVerificationEmailToken(ctx context.Context, in EmailVerificationInput) (string, error) {

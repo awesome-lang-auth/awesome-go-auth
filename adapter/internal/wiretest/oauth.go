@@ -34,6 +34,7 @@ func RunOAuthLinking(t *testing.T, mount Mounter) {
 	t.Run("LinkedAccountsDelete", func(t *testing.T) { testLinkedAccountsDelete(t, mount) })
 	t.Run("LinkRequest", func(t *testing.T) { testLinkRequest(t, mount) })
 	t.Run("LinkVerify", func(t *testing.T) { testLinkVerify(t, mount) })
+	t.Run("LinkSecondFactor", func(t *testing.T) { testLinkSecondFactor(t, mount) })
 }
 
 // ── fixture ──────────────────────────────────────────────────────────────────
@@ -186,6 +187,16 @@ type fixtureOptions struct {
 	// the account conflict (issue #36) — which is what every case runs under
 	// unless it says otherwise.
 	provisioning *auth.OAuthProvisioning
+	// require2FA turns on the deployment-wide second-factor policy
+	// (auth.WithRequire2FA).
+	require2FA bool
+	// noSenders builds the Env without the credential senders, so no
+	// magic-link or SMS factor is on offer.
+	noSenders bool
+	// enrolOnLogin turns on auth.WithEnrolOnLogin.
+	enrolOnLogin bool
+	// linkSecondFactor turns on auth.WithLinkSecondFactor.
+	linkSecondFactor bool
 }
 
 const fixtureSiteURL = "https://app.example.com"
@@ -239,7 +250,21 @@ func newOAuthFixture(t *testing.T, mount Mounter, opts fixtureOptions) *oauthFix
 	if opts.expiringPending {
 		wiring.PendingLinks = expiringPendingLinks{MemoryPendingLinks: fixture.pending}
 	}
-	fixture.Env = NewEnv(t, mount, auth.DefaultHTTPConfig(), auth.WithUserStore(fixture.users), auth.WithOAuth(wiring))
+	options := []auth.Option{auth.WithUserStore(fixture.users), auth.WithOAuth(wiring)}
+	if opts.require2FA {
+		options = append(options, auth.WithRequire2FA(true))
+	}
+	if opts.enrolOnLogin {
+		options = append(options, auth.WithEnrolOnLogin(true))
+	}
+	if opts.linkSecondFactor {
+		options = append(options, auth.WithLinkSecondFactor(true))
+	}
+	if opts.noSenders {
+		fixture.Env = NewEnvWithoutDelivery(t, mount, auth.DefaultHTTPConfig(), options...)
+	} else {
+		fixture.Env = NewEnv(t, mount, auth.DefaultHTTPConfig(), options...)
+	}
 	return fixture
 }
 
@@ -470,6 +495,97 @@ func testOAuthAuthorize(t *testing.T, mount Mounter) {
 // ── GET /oauth/{provider}/callback ───────────────────────────────────────────
 
 func testOAuthCallback(t *testing.T, mount Mounter) {
+	// The reference's handleOAuthLogin (auth.router.ts:1987): an account with a
+	// second factor is not signed in by the callback. It is redirected to the
+	// 2FA page with the step-up token and the methods it can present, and no
+	// session exists until the factor lands. The page is built on the conflict
+	// origin, as /account-conflict is: the state's origin when the allowlist
+	// admits it, without the return path.
+	t.Run("an account with a second factor is sent to the 2FA page with no session", func(t *testing.T) {
+		f := newOAuthFixture(t, mount, fixtureOptions{allowed: []string{fixtureSiteURL}})
+		ctx := context.Background()
+		user, _ := f.Seed("oauth@example.com")
+		if err := f.users.UpdateTOTPSecret(ctx, user.ID, "t1", "JBSWY3DPEHPK3PXP", true); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.links.Save(ctx, auth.OAuthLinkedAccount{ID: "lnk_2fa", UserID: user.ID, Provider: testProvider, ProviderID: "acme-1", Email: "oauth@example.com", CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		location := f.begin(t, "?return_path=/dashboard", map[string]string{"Origin": fixtureSiteURL})
+
+		rec := f.callback(t, "c", location.Query().Get("state"))
+		AssertStatus(t, rec, http.StatusFound)
+		AssertNoCookie(t, rec, hostAccess)
+		AssertNoCookie(t, rec, hostRefresh)
+		target, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatalf("parse Location: %v", err)
+		}
+		if got := target.Scheme + "://" + target.Host + target.Path; got != fixtureSiteURL+f.Config.Prefix()+"/2fa" {
+			t.Fatalf("Location = %q, want the 2FA page under %s", rec.Header().Get("Location"), fixtureSiteURL+f.Config.Prefix())
+		}
+		methods := strings.Split(target.Query().Get("methods"), ",")
+		if len(methods) == 0 || methods[0] != auth.TwoFactorMethodTOTP {
+			t.Errorf("methods = %q, want totp first", target.Query().Get("methods"))
+		}
+		tempToken := target.Query().Get("tempToken")
+		if tempToken == "" {
+			t.Fatal("no tempToken on the 2FA redirect")
+		}
+		// The step-up token is not a session: it opens nothing on its own.
+		if _, err := f.Auth.Me(ctx, tempToken); err == nil {
+			t.Error("the tempToken was accepted as an access token")
+		}
+	})
+
+	// The deployment-wide policy applies too: an account with no factor at all,
+	// on a deployment that can deliver none, is sent to the page with the
+	// setup-required code, not signed in.
+	// Under EnrolOnLogin, POST /login answers such an account with the
+	// enrolment token, which alone completes the enrolment and opens a session.
+	// The callback answers in a URL — history, Referer, access logs — so that
+	// token never goes there: the redirect carries the step-up token, which
+	// completes nothing for an account with no factor.
+	t.Run("under EnrolOnLogin the 2FA redirect never carries the enrolment token", func(t *testing.T) {
+		f := newOAuthFixture(t, mount, fixtureOptions{allowed: []string{fixtureSiteURL}, require2FA: true, noSenders: true, enrolOnLogin: true})
+		location := f.begin(t, "", map[string]string{"Origin": fixtureSiteURL})
+
+		rec := f.callback(t, "c", location.Query().Get("state"))
+		AssertStatus(t, rec, http.StatusFound)
+		AssertNoCookie(t, rec, hostAccess)
+		target, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatalf("parse Location: %v", err)
+		}
+		temp := target.Query().Get("tempToken")
+		if temp == "" || target.Query().Get("code") != auth.CodeTwoFactorSetupRequired {
+			t.Fatalf("Location = %q, want the setup-required 2FA page", rec.Header().Get("Location"))
+		}
+		if typ := decodeTokenType(t, temp); typ != "temp" {
+			t.Fatalf("the redirect carries a token of type %q, want the step-up token (temp)", typ)
+		}
+	})
+
+	t.Run("under Require2FA an account with no factor gets no session", func(t *testing.T) {
+		f := newOAuthFixture(t, mount, fixtureOptions{allowed: []string{fixtureSiteURL}, require2FA: true, noSenders: true})
+		location := f.begin(t, "", map[string]string{"Origin": fixtureSiteURL})
+
+		rec := f.callback(t, "c", location.Query().Get("state"))
+		AssertStatus(t, rec, http.StatusFound)
+		AssertNoCookie(t, rec, hostAccess)
+		AssertNoCookie(t, rec, hostRefresh)
+		target, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatalf("parse Location: %v", err)
+		}
+		if target.Path != f.Config.Prefix()+"/2fa" || target.Query().Get("tempToken") == "" {
+			t.Fatalf("Location = %q, want the 2FA page with a tempToken", rec.Header().Get("Location"))
+		}
+		if got := target.Query().Get("code"); got != auth.CodeTwoFactorSetupRequired {
+			t.Errorf("code = %q, want %q", got, auth.CodeTwoFactorSetupRequired)
+		}
+	})
+
 	t.Run("issues cookies and redirects to the state origin", func(t *testing.T) {
 		f := newOAuthFixture(t, mount, fixtureOptions{allowed: []string{fixtureSiteURL}})
 		location := f.begin(t, "?return_path=/dashboard", map[string]string{"Origin": fixtureSiteURL})
@@ -1392,6 +1508,22 @@ func testLinkRequest(t *testing.T, mount Mounter) {
 		if delivery.URL != wantURL {
 			t.Errorf("link = %q, want %q", delivery.URL, wantURL)
 		}
+		// What a delivery webhook needs to build its own link and to bound the
+		// mail it sends, the way every other credential delivery carries it: whose
+		// account the link binds, the stored deadline and the resolved base.
+		user, err := f.users.GetUserByEmail(context.Background(), "linkreq@example.com", "t1")
+		if err != nil {
+			t.Fatalf("seeded user: %v", err)
+		}
+		if delivery.UserID != user.ID || delivery.TenantID != "t1" {
+			t.Errorf("delivery names user %q tenant %q, want %q %q", delivery.UserID, delivery.TenantID, user.ID, "t1")
+		}
+		if wantBase := fixtureSiteURL + strings.TrimSuffix(f.Config.Prefix(), "/"); delivery.LinkBase != wantBase {
+			t.Errorf("linkBase = %q, want %q", delivery.LinkBase, wantBase)
+		}
+		if left := time.Until(delivery.ExpiresAt); left <= 59*time.Minute || left > time.Hour {
+			t.Errorf("expiresAt = %v, want one hour from now", delivery.ExpiresAt)
+		}
 		// The credential must never appear in the HTTP response.
 		if strings.Contains(rec.Body.String(), delivery.Token) {
 			t.Errorf("response leaked the account-link token: %s", rec.Body.String())
@@ -1672,6 +1804,28 @@ func testLinkVerify(t *testing.T, mount Mounter) {
 		AssertError(t, rec, http.StatusBadRequest, "Invalid account-link token", auth.CodeInvalidLinkToken)
 	})
 
+	// link-verify proves the mailbox, which is one factor. An account with a
+	// second one gets the challenge /login answers it with, and no session.
+	t.Run("loginAfterLinking for an account with a second factor answers the challenge", func(t *testing.T) {
+		f := newOAuthFixture(t, mount, fixtureOptions{})
+		user, token := issueToken(t, f, "second@example.com")
+		if err := f.users.UpdateTOTPSecret(context.Background(), user.ID, "t1", "JBSWY3DPEHPK3PXP", true); err != nil {
+			t.Fatal(err)
+		}
+		rec := f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": token, "loginAfterLinking": true}))
+
+		AssertStatus(t, rec, http.StatusOK)
+		body := Body(t, rec)
+		AssertKeys(t, body, "requiresTwoFactor", "tempToken", "available2faMethods")
+		AssertNoCookie(t, rec, hostAccess)
+		AssertNoCookie(t, rec, hostRefresh)
+		// The link itself is made: the mailbox was proven.
+		links, err := f.links.ListForUser(context.Background(), user.ID)
+		if err != nil || len(links) != 1 {
+			t.Fatalf("links = %v (%v), want exactly one", links, err)
+		}
+	})
+
 	t.Run("loginAfterLinking in cookie mode", func(t *testing.T) {
 		f := newOAuthFixture(t, mount, fixtureOptions{})
 		_, token := issueToken(t, f, "login-after@example.com")
@@ -1715,5 +1869,113 @@ func testLinkVerify(t *testing.T, mount Mounter) {
 		f := newOAuthFixture(t, mount, fixtureOptions{omitStores: true})
 		rec := f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": "anything"}))
 		AssertError(t, rec, http.StatusNotImplemented, "Feature not supported by the configured stores", auth.CodeNotImplemented)
+	})
+}
+
+// decodeTokenType reads the typ claim of a JWT without verifying it: the test
+// only asks which kind of token reached a URL.
+func decodeTokenType(t *testing.T, token string) string {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("not a JWT: %q", token)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode JWT payload: %v", err)
+	}
+	var claims struct {
+		Typ string `json:"typ"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatalf("parse JWT payload: %v", err)
+	}
+	return claims.Typ
+}
+
+// ── Config.LinkSecondFactor on POST /link-verify ─────────────────────────────
+
+// On the conflict path, an account with a second contact proves it before the
+// provider identity is linked: 403 LINK_SECOND_FACTOR_REQUIRED with the
+// methods, the SMS sent on {"method":"sms"}, and the link (and the session)
+// only once {"method","code"} matches.
+func testLinkSecondFactor(t *testing.T, mount Mounter) {
+	ctx := context.Background()
+	conflictToken := func(t *testing.T, f *oauthFixture) string {
+		t.Helper()
+		location := f.begin(t, "", map[string]string{"Origin": fixtureSiteURL})
+		rec := f.callback(t, "c", location.Query().Get("state"))
+		AssertStatus(t, rec, http.StatusFound)
+		conflictURL, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatalf("parse the conflict redirect: %v", err)
+		}
+		query := conflictURL.Query()
+		req := csrfPair(f.Request(http.MethodPost, "/link-request", map[string]any{
+			"email": query.Get("email"), "provider": query.Get("provider"),
+		}))
+		AssertStatus(t, f.Do(req), http.StatusOK)
+		return f.lastDelivery(t).Token
+	}
+	newFixture := func(t *testing.T) (*oauthFixture, auth.AuthTokens) {
+		t.Helper()
+		f := newOAuthFixture(t, mount, fixtureOptions{allowed: []string{fixtureSiteURL}, provisioning: conflictPolicy(), linkSecondFactor: true})
+		holder, holderTokens := f.Seed("oauth@example.com")
+		if _, err := f.users.UpdatePhoneNumber(ctx, holder.ID, "t1", "+390000000001"); err != nil {
+			t.Fatal(err)
+		}
+		return f, holderTokens
+	}
+
+	t.Run("asks, sends the SMS, then links and signs in", func(t *testing.T) {
+		f, holderTokens := newFixture(t)
+		token := conflictToken(t, f)
+
+		rec := f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": token, "loginAfterLinking": true}))
+		AssertStatus(t, rec, http.StatusForbidden)
+		body := Body(t, rec)
+		AssertKeys(t, body, "error", "code", "requiresLinkSecondFactor", "available2faMethods", "codeSent")
+		if body["code"] != auth.CodeLinkSecondFactorRequired {
+			t.Fatalf("code = %v, want %s", body["code"], auth.CodeLinkSecondFactorRequired)
+		}
+		if methods, _ := body["available2faMethods"].([]any); len(methods) != 1 || methods[0] != auth.TwoFactorMethodSMS {
+			t.Fatalf("available2faMethods = %v, want [sms]", body["available2faMethods"])
+		}
+		AssertNoCookie(t, rec, hostAccess)
+		if entries := f.linkedAccountEntries(t, holderTokens.AccessToken); len(entries) != 0 {
+			t.Fatalf("linked before the second factor: %v", entries)
+		}
+
+		rec = f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": token, "method": "sms"}))
+		AssertStatus(t, rec, http.StatusForbidden)
+		if Body(t, rec)["codeSent"] != true {
+			t.Fatal("codeSent is not true after {method: sms}")
+		}
+		if len(f.Delivered.SMSCodes) != 1 {
+			t.Fatalf("sms deliveries = %d, want 1", len(f.Delivered.SMSCodes))
+		}
+
+		rec = f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{
+			"token": token, "method": "sms", "code": f.Delivered.SMSCodes[0].Code, "loginAfterLinking": true,
+		}))
+		AssertStatus(t, rec, http.StatusOK)
+		AssertCookieAttrs(t, Cookie(t, rec, hostAccess), accessCookieSpec())
+		if entries := f.linkedAccountEntries(t, holderTokens.AccessToken); len(entries) != 1 {
+			t.Fatalf("linkedAccounts = %v, want one", entries)
+		}
+	})
+
+	t.Run("a wrong code burns the token", func(t *testing.T) {
+		f, _ := newFixture(t)
+		token := conflictToken(t, f)
+		AssertStatus(t, f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": token, "method": "sms"})), http.StatusForbidden)
+		wrong := "000000"
+		if f.Delivered.SMSCodes[0].Code == wrong {
+			wrong = "111111"
+		}
+		rec := f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": token, "method": "sms", "code": wrong}))
+		AssertError(t, rec, http.StatusUnauthorized, "Invalid second factor code", auth.CodeLinkSecondFactorInvalid)
+		rec = f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": token, "method": "sms", "code": f.Delivered.SMSCodes[0].Code}))
+		AssertError(t, rec, http.StatusBadRequest, "Invalid account-link token", auth.CodeInvalidLinkToken)
 	})
 }

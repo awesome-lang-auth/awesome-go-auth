@@ -48,7 +48,11 @@ const (
 	CodeTokenRequired          = "TOKEN_REQUIRED"
 	CodeInvalidLinkToken       = "INVALID_LINK_TOKEN"
 	CodeLinkTokenExpired       = "LINK_TOKEN_EXPIRED"
-	CodeUnauthorized           = "UNAUTHORIZED"
+	// CodeLinkSecondFactorRequired and CodeLinkSecondFactorInvalid are this
+	// port's own (Config.LinkSecondFactor); the reference has no such step.
+	CodeLinkSecondFactorRequired = "LINK_SECOND_FACTOR_REQUIRED"
+	CodeLinkSecondFactorInvalid  = "LINK_SECOND_FACTOR_INVALID"
+	CodeUnauthorized             = "UNAUTHORIZED"
 
 	// CodeOAuthAccountConflict is the reference's own literal, and the only one
 	// of these four that reaches a client the reference also sends it to: it
@@ -78,11 +82,14 @@ var (
 	// EMAIL_REQUIRED here (auth.router.ts:1498) but answers uncoded on
 	// /magic-link/send (auth.router.ts:1111), so the two are not interchangeable.
 	// See HTTPErrPasswordlessEmailRequired.
-	HTTPErrLinkEmailRequired  = HTTPError{Status: http.StatusBadRequest, Message: "email is required", Code: CodeEmailRequired}
-	HTTPErrTokenRequired      = HTTPError{Status: http.StatusBadRequest, Message: "token is required", Code: CodeTokenRequired}
-	HTTPErrInvalidLinkToken   = HTTPError{Status: http.StatusBadRequest, Message: "Invalid account-link token", Code: CodeInvalidLinkToken}
-	HTTPErrLinkTokenExpired   = HTTPError{Status: http.StatusBadRequest, Message: "Account-link token has expired", Code: CodeLinkTokenExpired}
-	HTTPErrTargetUserNotFound = HTTPError{Status: http.StatusNotFound, Message: "Target user not found", Code: CodeUserNotFound}
+	HTTPErrLinkEmailRequired = HTTPError{Status: http.StatusBadRequest, Message: "email is required", Code: CodeEmailRequired}
+	HTTPErrTokenRequired     = HTTPError{Status: http.StatusBadRequest, Message: "token is required", Code: CodeTokenRequired}
+	HTTPErrInvalidLinkToken  = HTTPError{Status: http.StatusBadRequest, Message: "Invalid account-link token", Code: CodeInvalidLinkToken}
+	HTTPErrLinkTokenExpired  = HTTPError{Status: http.StatusBadRequest, Message: "Account-link token has expired", Code: CodeLinkTokenExpired}
+	// HTTPErrLinkSecondFactorInvalid answers a wrong or unusable second factor on
+	// /link-verify. The token is burned with it.
+	HTTPErrLinkSecondFactorInvalid = HTTPError{Status: http.StatusUnauthorized, Message: "Invalid second factor code", Code: CodeLinkSecondFactorInvalid}
+	HTTPErrTargetUserNotFound      = HTTPError{Status: http.StatusNotFound, Message: "Target user not found", Code: CodeUserNotFound}
 
 	// HTTPErrLinkUnauthorized is the reference's second identity-resolution
 	// failure. Its first one ("Authentication required", emitted when no pending
@@ -186,6 +193,8 @@ func OAuthHTTPError(err error) HTTPError {
 		return HTTPErrInvalidLinkToken
 	case errors.Is(err, errLinkTokenExpired):
 		return HTTPErrLinkTokenExpired
+	case errors.Is(err, ErrInvalidCode):
+		return HTTPErrLinkSecondFactorInvalid
 	case errors.Is(err, errLinkUnauthorized):
 		return HTTPErrLinkUnauthorized
 	case errors.Is(err, errTargetUserNotFound):
@@ -270,6 +279,19 @@ type LinkTokenDelivery struct {
 	// Config.EmailLangs one of those languages or nothing. Empty when the
 	// caller omitted it.
 	EmailLang string
+	// UserID and TenantID name the account the link binds the identity to —
+	// the caller's own on the authenticated path, the account holding the
+	// address on the conflict path.
+	UserID   string
+	TenantID string
+	// ExpiresAt is the stored deadline of the token, OAuthWiring.LinkTokenTTL
+	// from issuance.
+	ExpiresAt time.Time
+	// LinkBase is the resolved site URL plus the mount prefix —
+	// "https://app.example.com/auth" — the base URL was built under, as
+	// MagicLinkDelivery.LinkBase is for the other emailed links. Empty when no
+	// site URL is known for the request.
+	LinkBase string
 }
 
 func (w *OAuthWiring) stateTTL() time.Duration {
@@ -610,6 +632,13 @@ type OAuthCompleteInput struct {
 type OAuthCompleteResult struct {
 	User   User
 	Tokens AuthTokens
+	// Challenge is set, and Tokens zero, when the resolved account needs a
+	// second factor — TOTP enrolled, a per-user Require2FA, or the
+	// deployment-wide Config.Require2FA — as POST <prefix>/login decides it. No
+	// session exists: the adapters redirect to the 2FA page with the step-up
+	// token (HTTPConfig.TwoFactorLink), the reference's handleOAuthLogin
+	// (auth.router.ts:1987 at 1.12.0).
+	Challenge *TwoFactorChallenge
 	// RedirectTo is where a successful callback sends the browser: the
 	// reference's resolveOAuthRedirect, the state's origin with its return path
 	// appended (auth.router.ts:671 at 1.10.8).
@@ -668,7 +697,7 @@ func (a *Auth) OAuthComplete(ctx context.Context, in OAuthCompleteInput) (OAuthC
 	// through the provider account, exactly as the reference does. Nothing on the
 	// initiating request may influence which account the provider identity lands
 	// on — see OAuthBeginInput.
-	user, tokens, err := wiring.Service.HandleCallbackWithPolicy(ctx, a.service, wiring.LinkedAccounts, info, meta.TenantID, "", wiring.provisioning())
+	user, err := wiring.Service.resolveCallbackUser(ctx, a.service, wiring.LinkedAccounts, info, meta.TenantID, "", wiring.provisioning())
 	if err != nil {
 		// Before the stash, as in the dev line, whose catch publishes and then
 		// stashes and then redirects (node-auth auth.router.ts:1480 precedes
@@ -677,6 +706,24 @@ func (a *Auth) OAuthComplete(ctx context.Context, in OAuthCompleteInput) (OAuthC
 		// sequence in both trees.
 		a.publishOAuthConflict(ctx, in.Provider, err)
 		a.stashAccountConflict(ctx, wiring, in.Provider, meta.TenantID, err)
+		return OAuthCompleteResult{RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, err
+	}
+	// The reference's handleOAuthLogin (auth.router.ts:1987-2001 at 1.12.0): an
+	// account whose password login would be challenged is challenged here too,
+	// and nothing is published — the success event below is raised only on the
+	// path that issues tokens. The decision is POST /login's (requiresTwoFactor),
+	// which also holds the deployment-wide Config.Require2FA the reference has no
+	// counterpart for; the reference asks only of the account's own TOTP and
+	// require2FA.
+	if a.service.requiresTwoFactor(user) {
+		challenge, err := a.service.redirectTwoFactorChallenge(ctx, user)
+		if err != nil {
+			return OAuthCompleteResult{RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, err
+		}
+		return OAuthCompleteResult{User: user, Challenge: challenge, RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, nil
+	}
+	tokens, err := a.service.newSessionTokens(ctx, user)
+	if err != nil {
 		return OAuthCompleteResult{RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, err
 	}
 	// node-auth auth.router.ts:1444, the publish at the end of handleOAuthLogin
@@ -808,6 +855,47 @@ func (c HTTPConfig) AccountConflictLink(siteURL, provider, email string) string 
 	path := "/account-conflict?provider=" + escapeURIComponent(provider) + "&code=" + CodeOAuthAccountConflict
 	if email != "" {
 		path += "&email=" + escapeURIComponent(email)
+	}
+	return c.UILink(siteURL, path)
+}
+
+// redirectTwoFactorChallenge is twoFactorChallenge for an answer that travels
+// in a URL. It never mints the enrolment token: under Config.EnrolOnLogin that
+// token alone completes the enrolment and opens a session (enrolment.go), and a
+// URL is kept in history, sent as Referer and written to access logs. An
+// account that must enrol first gets the step-up token instead, typed temp,
+// which completes nothing for an account with no factor, and SetupRequired:
+// it enrols through a password login, whose answer is a body.
+func (s *Service) redirectTwoFactorChallenge(ctx context.Context, user User) (*TwoFactorChallenge, error) {
+	methods := s.availableTwoFactorMethods(user)
+	token, err := s.IssueTempToken(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	return &TwoFactorChallenge{TempToken: token, Methods: methods, SetupRequired: len(methods) == 0}, nil
+}
+
+// TwoFactorLink is the Location the callback answers a 2FA-gated account with:
+// the reference's `${redirectTo}/auth/2fa?tempToken=…&methods=…`
+// (auth.router.ts:1997-1999 at 1.12.0), built the way AccountConflictLink is —
+// on OAuthCompleteResult.ConflictOrigin and under the mount prefix (and /ui
+// when the UI is served), never with the return path. The reference appends its
+// literal /auth to a redirect that may already carry the return path; the
+// state's bare origin and the configured prefix are where the page is.
+//
+// tempToken travels in the query as the reference sends it, so the page can
+// read it; it is the short-lived step-up token (Config.TempTokenTTL), not a
+// session, and opens nothing but the second-factor routes. methods is the
+// comma-joined available2faMethods. A challenge whose account must enrol a
+// factor first (SetupRequired) carries no methods and adds
+// code=2FA_SETUP_REQUIRED, the code POST /login's setup body carries — a
+// branch the reference's OAuth redirect does not have. The token is always
+// the step-up token, never the enrolment token (redirectTwoFactorChallenge).
+func (c HTTPConfig) TwoFactorLink(siteURL string, challenge TwoFactorChallenge) string {
+	path := "/2fa?tempToken=" + escapeURIComponent(challenge.TempToken) +
+		"&methods=" + escapeURIComponent(strings.Join(challenge.Methods, ","))
+	if challenge.SetupRequired {
+		path += "&code=" + CodeTwoFactorSetupRequired
 	}
 	return c.UILink(siteURL, path)
 }
@@ -961,13 +1049,14 @@ func (a *Auth) LinkRequest(ctx context.Context, in LinkRequestInput) (LinkReques
 		return LinkRequestResult{}, err
 	}
 	ttl := wiring.linkTokenTTL()
+	expiresAt := time.Now().Add(ttl)
 	if err := wiring.PendingLinks.Save(ctx, linkTokenKey(token), OAuthPendingMeta{
 		Provider:          provider,
 		TenantID:          tenantID,
 		UserID:            userID,
 		Email:             email,
 		ProviderAccountID: providerAccountID,
-		ExpiresAt:         time.Now().Add(ttl),
+		ExpiresAt:         expiresAt,
 	}, ttl); err != nil {
 		return LinkRequestResult{}, err
 	}
@@ -978,6 +1067,10 @@ func (a *Auth) LinkRequest(ctx context.Context, in LinkRequestInput) (LinkReques
 	siteURL := resolveSiteURL(in.Origin, in.Referer, a.allowedOrigins(), a.defaultSiteURL())
 	prefix := strings.TrimSuffix(strings.TrimSpace(in.APIPrefix), "/")
 	link := siteURL + prefix + "/link-verify?token=" + url.QueryEscape(token)
+	linkBase := ""
+	if siteURL != "" {
+		linkBase = siteURL + prefix
+	}
 	result := LinkRequestResult{Token: token, URL: link}
 	if wiring.DeliverLinkToken != nil {
 		// Delivery failures do not fail the route: the reference answers success
@@ -988,6 +1081,10 @@ func (a *Auth) LinkRequest(ctx context.Context, in LinkRequestInput) (LinkReques
 			Token:     token,
 			URL:       link,
 			EmailLang: a.service.cfg.emailLang(in.EmailLang),
+			UserID:    userID,
+			TenantID:  tenantID,
+			ExpiresAt: expiresAt,
+			LinkBase:  linkBase,
 		}); err != nil {
 			a.service.logf("auth: link token delivery failed for %q: %v", email, err)
 		}
@@ -999,6 +1096,23 @@ func (a *Auth) LinkRequest(ctx context.Context, in LinkRequestInput) (LinkReques
 type LinkVerifyInput struct {
 	Token             string
 	LoginAfterLinking bool
+	// SecondFactorMethod and SecondFactorCode answer a LinkSecondFactor request
+	// (Config.LinkSecondFactor). The method alone, "sms", sends the code to the
+	// account's phone; with the code, the factor is checked and the link is
+	// written.
+	SecondFactorMethod string
+	SecondFactorCode   string
+}
+
+// LinkSecondFactor is link-verify's request for a second factor under
+// Config.LinkSecondFactor. Nothing is linked and the token stays valid until a
+// correct code arrives; a wrong one burns it.
+type LinkSecondFactor struct {
+	// Methods are the second contacts this account can prove, in the login
+	// challenge's order: totp, sms. Never magic-link.
+	Methods []string
+	// CodeSent reports that an SMS code went to the account's phone.
+	CodeSent bool
 }
 
 // LinkVerifyResult carries the tokens when loginAfterLinking was asked for.
@@ -1006,6 +1120,43 @@ type LinkVerifyResult struct {
 	User     User
 	Tokens   AuthTokens
 	LoggedIn bool
+	// Challenge is set, with LoggedIn false and Tokens zero, when
+	// loginAfterLinking was asked for and the account needs a second factor:
+	// the emailed token proves the mailbox, which is one factor. The adapters
+	// answer it with POST /login's challenge body (WriteTwoFactorChallenge).
+	// The reference's link-verify issues the session regardless
+	// (auth.router.ts:2390 at 1.12.0); this closes that gap rather than
+	// reproducing it.
+	Challenge *TwoFactorChallenge
+	// SecondFactor is set, with nothing linked, when Config.LinkSecondFactor
+	// asks the account's second contact first.
+	SecondFactor *LinkSecondFactor
+}
+
+type linkSecondFactorBody struct {
+	Message                  string   `json:"error"`
+	Code                     string   `json:"code"`
+	RequiresLinkSecondFactor bool     `json:"requiresLinkSecondFactor"`
+	Methods                  []string `json:"available2faMethods"`
+	CodeSent                 bool     `json:"codeSent"`
+}
+
+// WriteLinkSecondFactor writes link-verify's request for a second factor:
+// 403 LINK_SECOND_FACTOR_REQUIRED, so that a client unaware of the step reads a
+// refusal rather than a success. The client answers with the same token and
+// {"method":"sms"} to have the code sent, then {"method","code"}.
+func WriteLinkSecondFactor(w http.ResponseWriter, ask LinkSecondFactor) {
+	methods := ask.Methods
+	if methods == nil {
+		methods = []string{}
+	}
+	WriteJSON(w, http.StatusForbidden, linkSecondFactorBody{
+		Message:                  "A second factor is required to link this account",
+		Code:                     CodeLinkSecondFactorRequired,
+		RequiresLinkSecondFactor: true,
+		Methods:                  methods,
+		CodeSent:                 ask.CodeSent,
+	})
 }
 
 // LinkVerify consumes an account-link token and writes the association.
@@ -1028,6 +1179,38 @@ func (a *Auth) LinkVerify(ctx context.Context, in LinkVerifyInput) (LinkVerifyRe
 	if !meta.ExpiresAt.IsZero() && time.Now().After(meta.ExpiresAt) {
 		_ = wiring.PendingLinks.Delete(ctx, key)
 		return LinkVerifyResult{}, errLinkTokenExpired
+	}
+
+	// Config.LinkSecondFactor: the account's second contact before anything is
+	// written (link_second_factor.go).
+	secondFactorProven, ask, err := a.linkSecondFactorGate(ctx, key, meta, in)
+	if err != nil {
+		return LinkVerifyResult{}, err
+	}
+	if ask != nil {
+		return LinkVerifyResult{SecondFactor: ask}, nil
+	}
+
+	// The conflict path — the stash carried a provider identity, and the token
+	// went to the address of the account that holds it — is a proof of that
+	// address, and linking on it claims an account whose address was never
+	// verified (link_claim.go). The authenticated path proves only the linked
+	// address, so it claims nothing.
+	if meta.ProviderAccountID != "" {
+		target, err := a.service.users.GetUserByID(ctx, meta.UserID, meta.TenantID)
+		switch {
+		case err == nil:
+			if normalizeEmail(target.Email) == meta.Email {
+				if _, err := a.service.claimUnverifiedAccount(ctx, target); err != nil {
+					return LinkVerifyResult{}, err
+				}
+			}
+		case !errors.Is(err, ErrUserNotFound):
+			// A store failure must not let an unverified account be linked
+			// unclaimed; a missing account is linked as before and refused at
+			// sign-in.
+			return LinkVerifyResult{}, err
+		}
 	}
 
 	// The reference defaults providerAccountId to the email and overrides it
@@ -1060,7 +1243,19 @@ func (a *Auth) LinkVerify(ctx context.Context, in LinkVerifyInput) (LinkVerifyRe
 	if !in.LoginAfterLinking {
 		return LinkVerifyResult{}, nil
 	}
-	user, tokens, err := a.service.IssueTokensForUser(ctx, meta.UserID, meta.TenantID)
+	user, err := a.service.users.GetUserByID(ctx, meta.UserID, meta.TenantID)
+	if err != nil {
+		return LinkVerifyResult{}, ErrInvalidCredentials
+	}
+	// A second factor proven above is the one a challenge would ask for.
+	if !secondFactorProven && a.service.requiresTwoFactor(user) {
+		challenge, err := a.service.twoFactorChallenge(ctx, user)
+		if err != nil {
+			return LinkVerifyResult{}, err
+		}
+		return LinkVerifyResult{User: user, Challenge: challenge}, nil
+	}
+	tokens, err := a.service.newSessionTokens(ctx, user)
 	if err != nil {
 		return LinkVerifyResult{}, err
 	}
