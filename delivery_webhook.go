@@ -51,13 +51,41 @@ const (
 	DeliveryKindSMSCode           = "sms-code"
 	// DeliveryKindInvitation is an InvitationDelivery, posted by SendInvitation.
 	DeliveryKindInvitation = "invitation"
+	// DeliveryKindAccountLink is an AccountLinkDelivery: the POST
+	// <prefix>/link-request mail, posted by SendAccountLink.
+	DeliveryKindAccountLink = "account-link"
 )
+
+// AccountLinkDelivery is the wire form of a LinkTokenDelivery: the body
+// SendAccountLink posts under DeliveryKindAccountLink. Its members follow the
+// other credential deliveries — the account, the address, the token, its
+// deadline, the resolved link base and the language — plus the provider the
+// link records. LinkTokenDelivery.URL is not on the wire: like every other
+// kind, the receiver builds the link the recipient opens from the token, and
+// from LinkBase when it trusts it.
+type AccountLinkDelivery struct {
+	UserID   string `json:"userId"`
+	TenantID string `json:"tenantId"`
+	// Email is the address the link is mailed to and the one it records.
+	Email string `json:"email"`
+	// Provider is the provider the identity comes from — "google" on the
+	// conflict path — or what an authenticated caller named, "email" when it
+	// named nothing. On the authenticated path it is caller-supplied text, so
+	// a receiver that renders it must bound it first.
+	Provider string `json:"provider"`
+	// Token is the plaintext token POST <prefix>/link-verify accepts; the
+	// stash holds only its hash.
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	LinkBase  string    `json:"linkBase,omitempty"`
+	Lang      string    `json:"lang,omitempty"`
+}
 
 // DeliveryWebhookRequest is the body DeliveryWebhook posts. Delivery is the
 // delivery struct that matches Kind — MagicLinkDelivery for
 // DeliveryKindMagicLink, PasswordResetDelivery for DeliveryKindPasswordReset,
 // EmailVerificationDelivery, EmailChangeDelivery, SMSCodeDelivery,
-// InvitationDelivery — encoded with its JSON tags, so a receiver written in Go
+// InvitationDelivery, AccountLinkDelivery — encoded with its JSON tags, so a receiver written in Go
 // decodes Kind, switches on it and unmarshals Delivery into the very type this
 // package sent.
 type DeliveryWebhookRequest struct {
@@ -77,7 +105,8 @@ type DeliveryWebhookRequest struct {
 const defaultDeliveryWebhookTimeout = 5 * time.Second
 
 // DeliveryWebhook is a sender for every delivery kind at once. Its six Send
-// methods have the six sender signatures, so one value serves every seam:
+// methods have the six sender signatures, so one value serves every seam, and
+// SendAccountLink has OAuthWiring.DeliverLinkToken's:
 //
 //	hook, err := auth.NewDeliveryWebhook("https://hooks.example.com/auth-delivery", secret)
 //	a, err := auth.New(
@@ -87,6 +116,7 @@ const defaultDeliveryWebhookTimeout = 5 * time.Second
 //		auth.WithEmailChangeSender(hook.SendEmailChange),
 //		auth.WithSMSCodeSender(hook.SendSMSCode),
 //		auth.WithInvitationSender(hook.SendInvitation),
+//		auth.WithOAuth(auth.OAuthWiring{…, DeliverLinkToken: hook.SendAccountLink}),
 //	)
 //
 // Each call POSTs one request to URL with Content-Type: application/json, the
@@ -171,6 +201,24 @@ func (w *DeliveryWebhook) SendEmailChange(ctx context.Context, delivery EmailCha
 // mailbox. Its signature is InvitationSender's.
 func (w *DeliveryWebhook) SendInvitation(ctx context.Context, delivery InvitationDelivery) error {
 	return w.post(ctx, DeliveryKindInvitation, delivery, emailDomain(delivery.Email))
+}
+
+// SendAccountLink posts an account-link delivery, addressed to the mailbox the
+// link-request named. Its signature is OAuthWiring.DeliverLinkToken's, so a
+// deployment whose mail leaves through the webhook wires it there:
+//
+//	auth.WithOAuth(auth.OAuthWiring{…, DeliverLinkToken: hook.SendAccountLink})
+func (w *DeliveryWebhook) SendAccountLink(ctx context.Context, delivery LinkTokenDelivery) error {
+	return w.post(ctx, DeliveryKindAccountLink, AccountLinkDelivery{
+		UserID:    delivery.UserID,
+		TenantID:  delivery.TenantID,
+		Email:     delivery.Email,
+		Provider:  delivery.Provider,
+		Token:     delivery.Token,
+		ExpiresAt: delivery.ExpiresAt,
+		LinkBase:  delivery.LinkBase,
+		Lang:      delivery.EmailLang,
+	}, emailDomain(delivery.Email))
 }
 
 // SendSMSCode posts an SMS-code delivery. Its signature is SMSCodeSender's.

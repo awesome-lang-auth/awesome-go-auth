@@ -146,6 +146,18 @@ var (
 			secret: "tok-invite-9f3a",
 			to:     "ada@example.com",
 		},
+		{
+			kind: DeliveryKindAccountLink,
+			send: func(w *DeliveryWebhook, ctx context.Context) error {
+				return w.SendAccountLink(ctx, LinkTokenDelivery{UserID: "usr_1", TenantID: "t1", Email: "ada@example.com", Provider: "google", Token: "tok-link-9f3a", ExpiresAt: webhookExpiry, URL: "https://app.example.com/auth/link-verify?token=tok-link-9f3a"})
+			},
+			// The ready-made URL is not on the wire: like every other kind the
+			// receiver builds its own link from the token (and linkBase, when the
+			// route resolved one).
+			body:   `{"kind":"account-link","delivery":{"userId":"usr_1","tenantId":"t1","email":"ada@example.com","provider":"google","token":"tok-link-9f3a","expiresAt":"2026-09-11T10:00:00Z"}}`,
+			secret: "tok-link-9f3a",
+			to:     "ada@example.com",
+		},
 	}
 )
 
@@ -157,6 +169,8 @@ var (
 	_ EmailChangeSender       = (&DeliveryWebhook{}).SendEmailChange
 	_ SMSCodeSender           = (&DeliveryWebhook{}).SendSMSCode
 	_ InvitationSender        = (&DeliveryWebhook{}).SendInvitation
+	// The /link-request seam is OAuthWiring.DeliverLinkToken.
+	_ func(context.Context, LinkTokenDelivery) error = (&DeliveryWebhook{}).SendAccountLink
 )
 
 func TestDeliveryWebhookWiresToEverySeam(t *testing.T) {

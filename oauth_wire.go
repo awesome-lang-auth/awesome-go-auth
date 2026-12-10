@@ -270,6 +270,19 @@ type LinkTokenDelivery struct {
 	// Config.EmailLangs one of those languages or nothing. Empty when the
 	// caller omitted it.
 	EmailLang string
+	// UserID and TenantID name the account the link binds the identity to —
+	// the caller's own on the authenticated path, the account holding the
+	// address on the conflict path.
+	UserID   string
+	TenantID string
+	// ExpiresAt is the stored deadline of the token, OAuthWiring.LinkTokenTTL
+	// from issuance.
+	ExpiresAt time.Time
+	// LinkBase is the resolved site URL plus the mount prefix —
+	// "https://app.example.com/auth" — the base URL was built under, as
+	// MagicLinkDelivery.LinkBase is for the other emailed links. Empty when no
+	// site URL is known for the request.
+	LinkBase string
 }
 
 func (w *OAuthWiring) stateTTL() time.Duration {
@@ -961,13 +974,14 @@ func (a *Auth) LinkRequest(ctx context.Context, in LinkRequestInput) (LinkReques
 		return LinkRequestResult{}, err
 	}
 	ttl := wiring.linkTokenTTL()
+	expiresAt := time.Now().Add(ttl)
 	if err := wiring.PendingLinks.Save(ctx, linkTokenKey(token), OAuthPendingMeta{
 		Provider:          provider,
 		TenantID:          tenantID,
 		UserID:            userID,
 		Email:             email,
 		ProviderAccountID: providerAccountID,
-		ExpiresAt:         time.Now().Add(ttl),
+		ExpiresAt:         expiresAt,
 	}, ttl); err != nil {
 		return LinkRequestResult{}, err
 	}
@@ -978,6 +992,10 @@ func (a *Auth) LinkRequest(ctx context.Context, in LinkRequestInput) (LinkReques
 	siteURL := resolveSiteURL(in.Origin, in.Referer, a.allowedOrigins(), a.defaultSiteURL())
 	prefix := strings.TrimSuffix(strings.TrimSpace(in.APIPrefix), "/")
 	link := siteURL + prefix + "/link-verify?token=" + url.QueryEscape(token)
+	linkBase := ""
+	if siteURL != "" {
+		linkBase = siteURL + prefix
+	}
 	result := LinkRequestResult{Token: token, URL: link}
 	if wiring.DeliverLinkToken != nil {
 		// Delivery failures do not fail the route: the reference answers success
@@ -988,6 +1006,10 @@ func (a *Auth) LinkRequest(ctx context.Context, in LinkRequestInput) (LinkReques
 			Token:     token,
 			URL:       link,
 			EmailLang: a.service.cfg.emailLang(in.EmailLang),
+			UserID:    userID,
+			TenantID:  tenantID,
+			ExpiresAt: expiresAt,
+			LinkBase:  linkBase,
 		}); err != nil {
 			a.service.logf("auth: link token delivery failed for %q: %v", email, err)
 		}

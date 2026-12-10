@@ -2534,7 +2534,8 @@ The older `HTTPMailerTransport` (0.3.0) sends a different body under
 
 ### Delivery webhook
 
-`DeliveryWebhook` is one sender for all six seams. Instead of rendering a template
+`DeliveryWebhook` is one sender for all six seams, plus the account-link mail of
+`POST <prefix>/link-request` (`OAuthWiring.DeliverLinkToken`). Instead of rendering a template
 and handing mail to a transport, it `POST`s the delivery itself — credential
 included — to a URL you own, and whatever answers there decides how the message
 reaches the recipient. It exists for a transport that is neither mail nor SMS, or
@@ -2550,6 +2551,7 @@ a, err := auth.New(
     auth.WithEmailChangeSender(hook.SendEmailChange),
     auth.WithSMSCodeSender(hook.SendSMSCode),
     auth.WithInvitationSender(hook.SendInvitation),
+    auth.WithOAuth(auth.OAuthWiring{ /* … */ DeliverLinkToken: hook.SendAccountLink }),
 )
 ```
 
@@ -2590,8 +2592,14 @@ delivery struct in camelCase, fields in this order:
 | `email-change` | `userId`, `tenantId`, `newEmail`, `token`, `expiresAt` — addressed to the new mailbox |
 | `sms-code` | `userId`, `tenantId`, `phone`, `code`, `expiresAt` |
 | `invitation` | `invitationId`, `userId`, `tenantId`, `email`, `role`, `metadata`, `token`, `expiresAt` — `role` and `metadata` only when the invitation has them |
+| `account-link` | `userId`, `tenantId`, `email`, `provider`, `token`, `expiresAt` — the `/link-request` mail (`AccountLinkDelivery`); `userId` is the account the link binds the identity to, the token is 64 hex characters, and on the authenticated path `provider` is caller-supplied text, so bound it before rendering it |
 
-The five link-carrying kinds also carry `linkBase` and `lang` when the request
+`account-link` does not carry the ready-made `/link-verify?token=…` URL that
+`LinkTokenDelivery.URL` holds: like the other kinds, the receiver builds the link the
+recipient opens from the token (and `linkBase`, when it trusts it) and posts the token
+to `POST <prefix>/link-verify` from its own page.
+
+The six link-carrying kinds also carry `linkBase` and `lang` when the request
 resolved them (see "Per-request link base and language" below); both are omitted
 when empty, so a receiver must not rely on their presence.
 

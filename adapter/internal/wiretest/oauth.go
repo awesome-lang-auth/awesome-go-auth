@@ -1392,6 +1392,22 @@ func testLinkRequest(t *testing.T, mount Mounter) {
 		if delivery.URL != wantURL {
 			t.Errorf("link = %q, want %q", delivery.URL, wantURL)
 		}
+		// What a delivery webhook needs to build its own link and to bound the
+		// mail it sends, the way every other credential delivery carries it: whose
+		// account the link binds, the stored deadline and the resolved base.
+		user, err := f.users.GetUserByEmail(context.Background(), "linkreq@example.com", "t1")
+		if err != nil {
+			t.Fatalf("seeded user: %v", err)
+		}
+		if delivery.UserID != user.ID || delivery.TenantID != "t1" {
+			t.Errorf("delivery names user %q tenant %q, want %q %q", delivery.UserID, delivery.TenantID, user.ID, "t1")
+		}
+		if wantBase := fixtureSiteURL + strings.TrimSuffix(f.Config.Prefix(), "/"); delivery.LinkBase != wantBase {
+			t.Errorf("linkBase = %q, want %q", delivery.LinkBase, wantBase)
+		}
+		if left := time.Until(delivery.ExpiresAt); left <= 59*time.Minute || left > time.Hour {
+			t.Errorf("expiresAt = %v, want one hour from now", delivery.ExpiresAt)
+		}
 		// The credential must never appear in the HTTP response.
 		if strings.Contains(rec.Body.String(), delivery.Token) {
 			t.Errorf("response leaked the account-link token: %s", rec.Body.String())
