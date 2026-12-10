@@ -1803,7 +1803,48 @@ that becomes the reference's answer (`auth.router.ts:1988-2003` at 1.10.8):
    rather than from a credential, and mails a verification link.
 4. `POST <prefix>/link-verify` completes the link under the **stashed**
    `providerAccountId` and consumes both the token and the stash. With
-   `loginAfterLinking` it issues the session as well.
+   `loginAfterLinking` it issues the session as well — unless the account needs
+   a second factor (an enrolled TOTP, a per-user `Require2FA`, or
+   `Config.Require2FA`): then it answers `POST /login`'s challenge body
+   (`200 {"requiresTwoFactor":true,"tempToken":…,"available2faMethods":[…]}`, or
+   the `403 2FA_SETUP_REQUIRED` body) and no session. The emailed token proves
+   the mailbox, which is one factor. The reference issues the session regardless.
+
+**Linking an unverified account claims it.** On this path the emailed token
+proves the address of the account it links to. When that account's address was
+never verified — the pre-registration shape: somebody registered the address
+first, before its owner — everything its unproven holder could have set up is
+removed before the link is written: the password (the hash is cleared; the
+account becomes provider-only until a password is set), the reset token, the
+enrolled authenticator, a pending change of address, and every session
+(through `UserSessionRevoker`, or `SessionAdminStore` listing). The address is
+then marked verified. If any step fails nothing is linked, the address stays
+unverified and the token stays valid for a retry. `OnEmailMatch: "link"` runs
+the same claim on the callback when the provider positively asserted the
+address. Verified accounts, and the authenticated `/link-request` (which proves
+the linked address, not the account's), are unchanged. A phone number cannot be
+removed (no store interface writes one), and under `EmailVerificationModeNone`
+a self-registered address counts as verified, so the claim never runs there:
+a deployment with provider sign-in beside self-registration should run
+`strict`.
+
+### Second factor on the callback
+
+A callback that resolves an account needing a second factor — the same test
+`POST /login` applies: an enrolled TOTP, a per-user `Require2FA`, or
+`Config.Require2FA` — issues no session. `OAuthCompleteResult.Challenge` is
+set, and the adapters redirect to
+`HTTPConfig.TwoFactorLink(ConflictOrigin, challenge)`:
+`<siteURL><prefix>/2fa?tempToken=<t>&methods=<m1,m2>` (under `/ui` when the UI
+is served), plus `&code=2FA_SETUP_REQUIRED` when the account must enrol a
+factor first. The page presents the step-up token to `/2fa/verify` (or the SMS
+and magic-link step-up routes) as after a password login. This is the
+reference's `handleOAuthLogin` (`auth.router.ts:1987`), with two differences:
+the page is built on the state's bare origin and the mount prefix, as the
+conflict page is, rather than on the redirect with its return path plus a
+literal `/auth`; and the deployment-wide `Config.Require2FA` counts, which the
+reference has no counterpart for. `OAuthService.HandleCallbackWithPolicy`,
+called directly, still issues the session and asks for no factor.
 
 The stash key has no tenant segment — the reference's shape, reproduced — and
 `/link-request` takes the tenant from the entry it finds, so two tenants holding

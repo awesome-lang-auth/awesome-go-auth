@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Account linking hardening: a delivery-webhook kind for the account-link mail,
+the claim of an unverified account when a provider identity is linked to it,
+and the second factor after the OAuth callback and after `link-verify`.
+
+Two changes act on upgrade, with no configuration change: an OAuth callback or
+a `link-verify` with `loginAfterLinking` for an account that needs a second
+factor no longer issues a session (it answers the challenge), and linking on a
+proof of the address to an account whose address was unverified removes that
+account's password, authenticator, pending change of address and sessions. The
+API changes are additions only.
+
+### Added
+- **`DeliveryKindAccountLink` (`"account-link"`) and
+  `DeliveryWebhook.SendAccountLink`.** The `POST <prefix>/link-request` mail had
+  no webhook kind, so a deployment whose mail leaves through the delivery
+  webhook answered the account-conflict flow with success and sent nothing.
+  `SendAccountLink` has `OAuthWiring.DeliverLinkToken`'s signature and posts an
+  `AccountLinkDelivery` (`userId`, `tenantId`, `email`, `provider`, `token`,
+  `expiresAt`, `linkBase`, `lang`); the ready-made `/link-verify` URL is not on
+  the wire. `LinkTokenDelivery` gains `UserID`, `TenantID`, `ExpiresAt` and
+  `LinkBase`, filled by `LinkRequest`.
+- **`OAuthCompleteResult.Challenge`, `LinkVerifyResult.Challenge` and
+  `HTTPConfig.TwoFactorLink`.**
+
+### Fixed
+- **An OAuth login that needs a second factor no longer completes without one**
+  (known limitation since 0.2.0). The callback asks what `POST /login` asks —
+  enrolled TOTP, per-user `Require2FA`, `Config.Require2FA` — and answers a
+  gated account with a `302` to `<siteURL><prefix>/2fa?tempToken=…&methods=…`
+  and no session, as the reference's `handleOAuthLogin` does
+  (`auth.router.ts:1987`). `HandleCallbackWithPolicy` called directly is
+  unchanged.
+- **`link-verify` with `loginAfterLinking` asks for the second factor.** An
+  account that needs one gets `POST /login`'s challenge body and no session; the
+  emailed token proves only the mailbox. The reference shares the gap.
+- **Linking an unverified account claims it** (pre-registration takeover). When
+  `link-verify` links on the conflict path, or the callback links under
+  `OnEmailMatch: "link"` with a provider-asserted address, to an account whose
+  address was never verified, the account's password, reset token,
+  authenticator, pending change of address and sessions are removed first and
+  the address is marked verified; a claim that cannot be completed links nothing
+  and keeps the token valid. The reference shares the gap.
+
 ## [0.16.0] - 2026-11-24
 
 Password reset and login hardening (#109, #110, #111, #112): a reset mail is

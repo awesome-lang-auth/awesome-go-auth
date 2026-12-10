@@ -137,6 +137,12 @@ func (a *Adapter) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		auth.WriteHTTPError(w, auth.OAuthHTTPError(err))
 		return
 	}
+	if result.Challenge != nil {
+		// A 2FA-gated account: no cookies, the 2FA page with the step-up token
+		// (the reference's handleOAuthLogin, auth.router.ts:1987).
+		http.Redirect(w, r, a.cfg.TwoFactorLink(result.ConflictOrigin, *result.Challenge), http.StatusFound)
+		return
+	}
 	cookies := a.cfg.Cookies
 	if cookies.AccessTokenMaxAge <= 0 && result.Tokens.ExpiresIn > 0 {
 		cookies.AccessTokenMaxAge = result.Tokens.ExpiresIn
@@ -234,6 +240,12 @@ func (a *Adapter) linkVerify(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		auth.WriteHTTPError(w, auth.OAuthHTTPError(err))
+		return
+	}
+	if result.Challenge != nil {
+		// loginAfterLinking for an account with a second factor: POST /login's
+		// challenge, and no session.
+		auth.WriteTwoFactorChallenge(w, *result.Challenge)
 		return
 	}
 	if !result.LoggedIn {

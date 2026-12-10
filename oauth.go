@@ -650,6 +650,11 @@ func (s *OAuthService) HandleCallback(
 //
 // The conflict outcome is *OAuthAccountConflictError; the three refusals are
 // this port's own and reach the wire as 403s with the codes in oauth_wire.go.
+//
+// It issues the session for whatever account it resolves and asks for no
+// second factor: a direct caller that needs the factor applies its own policy.
+// Auth.OAuthComplete, what the HTTP callback runs, resolves the account the same
+// way and then answers a 2FA-gated account with a challenge instead.
 func (s *OAuthService) HandleCallbackWithPolicy(
 	ctx context.Context,
 	authSvc *Service,
@@ -659,18 +664,38 @@ func (s *OAuthService) HandleCallbackWithPolicy(
 	linkToUserID string,
 	policy OAuthProvisioning,
 ) (User, AuthTokens, error) {
+	user, err := s.resolveCallbackUser(ctx, authSvc, linkedAccounts, info, tenantID, linkToUserID, policy)
+	if err != nil {
+		return User{}, AuthTokens{}, err
+	}
+	tokens, err := authSvc.newSessionTokens(ctx, user)
+	return user, tokens, err
+}
+
+// resolveCallbackUser is HandleCallbackWithPolicy up to the session: it
+// resolves, links or creates the account and mints nothing, so that
+// Auth.OAuthComplete can ask for the second factor before any session exists.
+func (s *OAuthService) resolveCallbackUser(
+	ctx context.Context,
+	authSvc *Service,
+	linkedAccounts LinkedAccountStore,
+	info OAuthUserInfo,
+	tenantID string,
+	linkToUserID string,
+	policy OAuthProvisioning,
+) (User, error) {
 	policy = policy.normalized()
 	// Before the identity is resolved, so that a refusal is the same whether or
 	// not the deployment already knows this provider account: an unverified or
 	// off-domain address must not be able to sign in through a link it made
 	// while the policy was looser.
 	if err := policy.admit(info); err != nil {
-		return User{}, AuthTokens{}, err
+		return User{}, err
 	}
 	if linkToUserID != "" {
 		linkID, err := newID("lnk")
 		if err != nil {
-			return User{}, AuthTokens{}, err
+			return User{}, err
 		}
 		link := OAuthLinkedAccount{
 			ID:         linkID,
@@ -681,14 +706,13 @@ func (s *OAuthService) HandleCallbackWithPolicy(
 			CreatedAt:  time.Now(),
 		}
 		if err := linkedAccounts.Save(ctx, link); err != nil {
-			return User{}, AuthTokens{}, fmt.Errorf("auth: link account: %w", err)
+			return User{}, fmt.Errorf("auth: link account: %w", err)
 		}
 		user, err := authSvc.users.GetUserByID(ctx, linkToUserID, tenantID)
 		if err != nil {
-			return User{}, AuthTokens{}, ErrInvalidCredentials
+			return User{}, ErrInvalidCredentials
 		}
-		tokens, err := authSvc.newSessionTokens(ctx, user)
-		return user, tokens, err
+		return user, nil
 	}
 
 	// Try existing link
@@ -696,10 +720,9 @@ func (s *OAuthService) HandleCallbackWithPolicy(
 	if err == nil {
 		user, err := authSvc.users.GetUserByID(ctx, link.UserID, tenantID)
 		if err != nil {
-			return User{}, AuthTokens{}, ErrInvalidCredentials
+			return User{}, ErrInvalidCredentials
 		}
-		tokens, err := authSvc.newSessionTokens(ctx, user)
-		return user, tokens, err
+		return user, nil
 	}
 
 	// Try by email. Matching an address across providers is the account-takeover
@@ -713,13 +736,13 @@ func (s *OAuthService) HandleCallbackWithPolicy(
 			case OAuthEmailMatchConflict:
 				// The reference's AuthError, with its two data fields. The route
 				// stashes them and redirects; nothing is written here.
-				return User{}, AuthTokens{}, &OAuthAccountConflictError{
+				return User{}, &OAuthAccountConflictError{
 					Provider:          info.Provider,
 					Email:             info.Email,
 					ProviderAccountID: info.ProviderID,
 				}
 			case OAuthEmailMatchReject:
-				return User{}, AuthTokens{}, errOAuthUserNotProvisioned
+				return User{}, errOAuthUserNotProvisioned
 			}
 			// A provider that positively vouched for the address has proven it
 			// as the emailed link-verify token does, and the same claim follows
@@ -730,7 +753,7 @@ func (s *OAuthService) HandleCallbackWithPolicy(
 			if info.EmailVerified != nil && *info.EmailVerified {
 				claimed, err := authSvc.claimUnverifiedAccount(ctx, user)
 				if err != nil {
-					return User{}, AuthTokens{}, err
+					return User{}, err
 				}
 				user = claimed
 			}
@@ -744,22 +767,21 @@ func (s *OAuthService) HandleCallbackWithPolicy(
 				Email:     info.Email,
 				CreatedAt: time.Now(),
 			})
-			tokens, err := authSvc.newSessionTokens(ctx, user)
-			return user, tokens, err
+			return user, nil
 		}
 	}
 
 	// Create new user
 	if !policy.AutoCreate {
-		return User{}, AuthTokens{}, errOAuthUserNotProvisioned
+		return User{}, errOAuthUserNotProvisioned
 	}
 	setters, err := compileUserFieldMap(policy.FieldMap)
 	if err != nil {
-		return User{}, AuthTokens{}, err
+		return User{}, err
 	}
 	userID, err := newID("usr")
 	if err != nil {
-		return User{}, AuthTokens{}, err
+		return User{}, err
 	}
 	now := time.Now()
 	// LoginProvider records which provider created the account, the way the
@@ -782,11 +804,11 @@ func (s *OAuthService) HandleCallbackWithPolicy(
 		UpdatedAt:       now,
 	}
 	if err := applyUserFieldMap(setters, info.Raw, &draft); err != nil {
-		return User{}, AuthTokens{}, err
+		return User{}, err
 	}
 	newUser, err := authSvc.users.CreateUser(ctx, draft)
 	if err != nil {
-		return User{}, AuthTokens{}, fmt.Errorf("auth: create oauth user: %w", err)
+		return User{}, fmt.Errorf("auth: create oauth user: %w", err)
 	}
 	linkID, _ := newID("lnk")
 	_ = linkedAccounts.Save(ctx, OAuthLinkedAccount{
@@ -795,8 +817,7 @@ func (s *OAuthService) HandleCallbackWithPolicy(
 		Email:     info.Email,
 		CreatedAt: now,
 	})
-	tokens, err := authSvc.newSessionTokens(ctx, newUser)
-	return newUser, tokens, err
+	return newUser, nil
 }
 
 // MemoryLinkedAccounts is an in-memory implementation of LinkedAccountStore,

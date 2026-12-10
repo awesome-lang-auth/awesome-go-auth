@@ -623,6 +623,13 @@ type OAuthCompleteInput struct {
 type OAuthCompleteResult struct {
 	User   User
 	Tokens AuthTokens
+	// Challenge is set, and Tokens zero, when the resolved account needs a
+	// second factor — TOTP enrolled, a per-user Require2FA, or the
+	// deployment-wide Config.Require2FA — as POST <prefix>/login decides it. No
+	// session exists: the adapters redirect to the 2FA page with the step-up
+	// token (HTTPConfig.TwoFactorLink), the reference's handleOAuthLogin
+	// (auth.router.ts:1987 at 1.12.0).
+	Challenge *TwoFactorChallenge
 	// RedirectTo is where a successful callback sends the browser: the
 	// reference's resolveOAuthRedirect, the state's origin with its return path
 	// appended (auth.router.ts:671 at 1.10.8).
@@ -681,7 +688,7 @@ func (a *Auth) OAuthComplete(ctx context.Context, in OAuthCompleteInput) (OAuthC
 	// through the provider account, exactly as the reference does. Nothing on the
 	// initiating request may influence which account the provider identity lands
 	// on — see OAuthBeginInput.
-	user, tokens, err := wiring.Service.HandleCallbackWithPolicy(ctx, a.service, wiring.LinkedAccounts, info, meta.TenantID, "", wiring.provisioning())
+	user, err := wiring.Service.resolveCallbackUser(ctx, a.service, wiring.LinkedAccounts, info, meta.TenantID, "", wiring.provisioning())
 	if err != nil {
 		// Before the stash, as in the dev line, whose catch publishes and then
 		// stashes and then redirects (node-auth auth.router.ts:1480 precedes
@@ -690,6 +697,24 @@ func (a *Auth) OAuthComplete(ctx context.Context, in OAuthCompleteInput) (OAuthC
 		// sequence in both trees.
 		a.publishOAuthConflict(ctx, in.Provider, err)
 		a.stashAccountConflict(ctx, wiring, in.Provider, meta.TenantID, err)
+		return OAuthCompleteResult{RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, err
+	}
+	// The reference's handleOAuthLogin (auth.router.ts:1987-2001 at 1.12.0): an
+	// account whose password login would be challenged is challenged here too,
+	// and nothing is published — the success event below is raised only on the
+	// path that issues tokens. The decision is POST /login's (requiresTwoFactor),
+	// which also holds the deployment-wide Config.Require2FA the reference has no
+	// counterpart for; the reference asks only of the account's own TOTP and
+	// require2FA.
+	if a.service.requiresTwoFactor(user) {
+		challenge, err := a.service.twoFactorChallenge(ctx, user)
+		if err != nil {
+			return OAuthCompleteResult{RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, err
+		}
+		return OAuthCompleteResult{User: user, Challenge: challenge, RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, nil
+	}
+	tokens, err := a.service.newSessionTokens(ctx, user)
+	if err != nil {
 		return OAuthCompleteResult{RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, err
 	}
 	// node-auth auth.router.ts:1444, the publish at the end of handleOAuthLogin
@@ -821,6 +846,30 @@ func (c HTTPConfig) AccountConflictLink(siteURL, provider, email string) string 
 	path := "/account-conflict?provider=" + escapeURIComponent(provider) + "&code=" + CodeOAuthAccountConflict
 	if email != "" {
 		path += "&email=" + escapeURIComponent(email)
+	}
+	return c.UILink(siteURL, path)
+}
+
+// TwoFactorLink is the Location the callback answers a 2FA-gated account with:
+// the reference's `${redirectTo}/auth/2fa?tempToken=…&methods=…`
+// (auth.router.ts:1997-1999 at 1.12.0), built the way AccountConflictLink is —
+// on OAuthCompleteResult.ConflictOrigin and under the mount prefix (and /ui
+// when the UI is served), never with the return path. The reference appends its
+// literal /auth to a redirect that may already carry the return path; the
+// state's bare origin and the configured prefix are where the page is.
+//
+// tempToken travels in the query as the reference sends it, so the page can
+// read it; it is the short-lived step-up token (Config.TempTokenTTL), not a
+// session, and opens nothing but the second-factor routes. methods is the
+// comma-joined available2faMethods. A challenge whose account must enrol a
+// factor first (SetupRequired) carries no methods and adds
+// code=2FA_SETUP_REQUIRED, the code POST /login's setup body carries — a
+// branch the reference's OAuth redirect does not have.
+func (c HTTPConfig) TwoFactorLink(siteURL string, challenge TwoFactorChallenge) string {
+	path := "/2fa?tempToken=" + escapeURIComponent(challenge.TempToken) +
+		"&methods=" + escapeURIComponent(strings.Join(challenge.Methods, ","))
+	if challenge.SetupRequired {
+		path += "&code=" + CodeTwoFactorSetupRequired
 	}
 	return c.UILink(siteURL, path)
 }
@@ -1028,6 +1077,14 @@ type LinkVerifyResult struct {
 	User     User
 	Tokens   AuthTokens
 	LoggedIn bool
+	// Challenge is set, with LoggedIn false and Tokens zero, when
+	// loginAfterLinking was asked for and the account needs a second factor:
+	// the emailed token proves the mailbox, which is one factor. The adapters
+	// answer it with POST /login's challenge body (WriteTwoFactorChallenge).
+	// The reference's link-verify issues the session regardless
+	// (auth.router.ts:2390 at 1.12.0); this closes that gap rather than
+	// reproducing it.
+	Challenge *TwoFactorChallenge
 }
 
 // LinkVerify consumes an account-link token and writes the association.
@@ -1104,7 +1161,18 @@ func (a *Auth) LinkVerify(ctx context.Context, in LinkVerifyInput) (LinkVerifyRe
 	if !in.LoginAfterLinking {
 		return LinkVerifyResult{}, nil
 	}
-	user, tokens, err := a.service.IssueTokensForUser(ctx, meta.UserID, meta.TenantID)
+	user, err := a.service.users.GetUserByID(ctx, meta.UserID, meta.TenantID)
+	if err != nil {
+		return LinkVerifyResult{}, ErrInvalidCredentials
+	}
+	if a.service.requiresTwoFactor(user) {
+		challenge, err := a.service.twoFactorChallenge(ctx, user)
+		if err != nil {
+			return LinkVerifyResult{}, err
+		}
+		return LinkVerifyResult{User: user, Challenge: challenge}, nil
+	}
+	tokens, err := a.service.newSessionTokens(ctx, user)
 	if err != nil {
 		return LinkVerifyResult{}, err
 	}
