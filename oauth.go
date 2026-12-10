@@ -721,6 +721,19 @@ func (s *OAuthService) HandleCallbackWithPolicy(
 			case OAuthEmailMatchReject:
 				return User{}, AuthTokens{}, errOAuthUserNotProvisioned
 			}
+			// A provider that positively vouched for the address has proven it
+			// as the emailed link-verify token does, and the same claim follows
+			// (link_claim.go): an unverified account loses what its unproven
+			// holder set up before the identity is bound to it. Without that
+			// assertion nothing is proven and the account is linked as before —
+			// RequireVerifiedEmail is what refuses such a callback.
+			if info.EmailVerified != nil && *info.EmailVerified {
+				claimed, err := authSvc.claimUnverifiedAccount(ctx, user)
+				if err != nil {
+					return User{}, AuthTokens{}, err
+				}
+				user = claimed
+			}
 			linkID, _ := newID("lnk")
 			// The reference's linkAccount always carries the callback profile's
 			// email (auth.router.ts:1336-1343), which is what GET /linked-accounts

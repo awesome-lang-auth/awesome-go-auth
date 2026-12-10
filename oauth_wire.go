@@ -1052,6 +1052,28 @@ func (a *Auth) LinkVerify(ctx context.Context, in LinkVerifyInput) (LinkVerifyRe
 		return LinkVerifyResult{}, errLinkTokenExpired
 	}
 
+	// The conflict path — the stash carried a provider identity, and the token
+	// went to the address of the account that holds it — is a proof of that
+	// address, and linking on it claims an account whose address was never
+	// verified (link_claim.go). The authenticated path proves only the linked
+	// address, so it claims nothing.
+	if meta.ProviderAccountID != "" {
+		target, err := a.service.users.GetUserByID(ctx, meta.UserID, meta.TenantID)
+		switch {
+		case err == nil:
+			if normalizeEmail(target.Email) == meta.Email {
+				if _, err := a.service.claimUnverifiedAccount(ctx, target); err != nil {
+					return LinkVerifyResult{}, err
+				}
+			}
+		case !errors.Is(err, ErrUserNotFound):
+			// A store failure must not let an unverified account be linked
+			// unclaimed; a missing account is linked as before and refused at
+			// sign-in.
+			return LinkVerifyResult{}, err
+		}
+	}
+
 	// The reference defaults providerAccountId to the email and overrides it
 	// with the stashed OAuth account id when the conflict flow produced one.
 	providerAccountID := meta.ProviderAccountID
