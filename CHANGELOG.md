@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### U8: authentication context on access tokens (`amr`, `auth_time`)
+
+Every access token now says how its session was authenticated (RFC 8176
+`amr`) and when (OIDC `auth_time`), so a resource server can require a second
+factor, and a recent one, for a sensitive action from the token alone. This
+release has no step-up route: a session that needs a fresh second factor signs
+in again.
+
+#### Added
+- **`Session.AuthMethods`**, recorded by every path that opens a session:
+  `["pwd"]` (password login, registration, accepted invitation), `["pwd","otp"]`
+  / `["pwd","sms"]` / `["pwd","email"]` (the login challenge completed by
+  `/2fa/verify`, `/sms/verify` or `/magic-link/verify` in mode 2fa, and the
+  forced TOTP enrolment), `["email"]` / `["sms"]` (magic-link or SMS login),
+  `["oauth"]` (OAuth callback; `["oauth","otp"]` through its challenge),
+  `["email"]` for `link-verify` with `loginAfterLinking` and `["email","otp"]` or
+  `["email","sms"]` after the account's second contact (`LinkSecondFactor`), and
+  nothing for `IssueTokensForUser` and the IdP code exchange.
+- **`amr` and `auth_time` on every access token**, from the session row:
+  `POST /refresh` and the IdP `refresh_token` grant carry both unchanged. The
+  refresh token, step-up token and enrolment token carry no `auth_time`; the
+  last two carry the challenge's first factor as `amr`.
+- **`User.AuthMethods`, `User.AuthTime`, `User.HasAuthMethod`,
+  `User.HasSecondFactor`**, filled by `Auth.VerifyAccess`, the adapters'
+  middleware and `UserFromRS256Claims` (also for a remote issuer's OIDC claims).
+- **`Auth.CompleteTOTPChallenge(ctx, TempTokenSubject, code)`**, what
+  `POST /2fa/verify` now calls; **`TempTokenSubject.AuthMethods`**;
+  **`SMSCodeVerifyInput.FirstFactors`** and **`MagicLinkVerifyInput.FirstFactors`**,
+  set by the adapters on the mode-2fa branch from the verified step-up token.
+- Constants `AMRPassword`, `AMROTP`, `AMRSMS`, `AMREmail`, `AMROAuth`,
+  `ClaimAMR`, `ClaimAuthTime`. Deviation
+  `access-token-carries-amr-and-auth-time`.
+
+#### Changed
+- `amr` and `auth_time` join the reserved claim names: a `BuildTokenClaims`
+  hook can no longer set them, in any letter case, and `UserFieldClaims`
+  refuses them.
+- `Service.VerifyTOTP` and a step-up token from the public `IssueTempToken`
+  know no first factor: the session they open records `["otp"]` alone.
+- **Go API:** `auth.Session` and `auth.TempTokenSubject` now hold a slice and are
+  no longer comparable with `==`.
+
+#### Store note
+A `SessionStore` must persist `Session.AuthMethods` with the row. One that
+does not drops it at the first refresh, which fails closed (no `amr`).
+
+#### Known limits (unchanged by this release)
+- The voluntary `/2fa/setup`, `/2fa/verify-setup` and `/2fa/disable` and
+  `/change-email/request` accept a bare access token, as in the reference: a
+  stolen access token can replace the factor or the address, and a later
+  sign-in then honestly reports `["pwd","otp"]` with the new factor. A policy
+  that relies on `amr` should also refuse those routes to sessions without a
+  recent second factor (or block them at the edge).
+
 Account linking hardening: a delivery-webhook kind for the account-link mail,
 the claim of an unverified account when a provider identity is linked to it,
 and the second factor after the OAuth callback and after `link-verify`.

@@ -147,7 +147,7 @@ func (s *Service) VerifyMagicLinkForUser(ctx context.Context, in MagicLinkVerify
 	if user.ID != userID {
 		return User{}, AuthTokens{}, ErrMagicLinkOwnerMismatch
 	}
-	tokens, err := s.CompleteMagicLinkLogin(ctx, user)
+	tokens, err := s.completeMagicLinkLogin(ctx, user, withMethod(in.FirstFactors, AMREmail))
 	if err != nil {
 		return User{}, AuthTokens{}, err
 	}
@@ -185,7 +185,13 @@ type TempTokenSubject struct {
 // lifetime is Config.TempTokenTTL, 5 minutes by default, matching the
 // reference's hardcoded '5m'.
 func (s *Service) IssueTempToken(ctx context.Context, user User) (string, error) {
-	token, _, err := s.issueToken(ctx, user, "", tokenTypeTemp, s.cfg.TempTokenTTL)
+	return s.issueTempToken(ctx, user, nil)
+}
+
+// issueTempToken is IssueTempToken recording the first factor the challenge
+// follows, which the session completing it carries ahead of the second.
+func (s *Service) issueTempToken(ctx context.Context, user User, first []string) (string, error) {
+	token, _, err := s.mintToken(ctx, user, "", tokenTypeTemp, s.cfg.TempTokenTTL, challengeClaims(first))
 	return token, err
 }
 
@@ -196,7 +202,7 @@ func (s *Service) VerifyTempToken(token string) (TempTokenSubject, error) {
 	if err != nil {
 		return TempTokenSubject{}, err
 	}
-	return TempTokenSubject{UserID: claims.Sub, TenantID: claims.Tid}, nil
+	return TempTokenSubject{UserID: claims.Sub, TenantID: claims.Tid, AuthMethods: methodsOf(claims.Amr)}, nil
 }
 
 // FindUser resolves a user by id, or by email when no id is given. The

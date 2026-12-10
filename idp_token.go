@@ -317,7 +317,9 @@ func (idp *IDP) authorizationCodeGrant(ctx context.Context, r *http.Request, cli
 	// The session's own refresh token stays inside the session. The
 	// refresh_token of this response, when there is one, is the grant's opaque
 	// token below, which is redeemed here and not at <prefix>/refresh.
-	tokens, sessionID, err := idp.authSvc.issueSession(ctx, user)
+	// nil: the code says which password /authorize proved, not which factors,
+	// so the session claims none rather than guess (no amr, auth_time only).
+	tokens, sessionID, err := idp.authSvc.issueSession(ctx, user, nil)
 	if err != nil {
 		return nil, tokenServerError()
 	}
@@ -498,7 +500,7 @@ func (idp *IDP) refreshTokenGrant(ctx context.Context, r *http.Request, client I
 		return nil, tokenServerError()
 	}
 
-	access, _, err := idp.authSvc.issueToken(ctx, user, rec.SessionID, "access", idp.authSvc.cfg.AccessTokenTTL)
+	access, _, err := idp.authSvc.mintToken(ctx, user, rec.SessionID, "access", idp.authSvc.cfg.AccessTokenTTL, authContextClaims(session.AuthMethods, session.CreatedAt))
 	if err != nil {
 		return nil, tokenServerError()
 	}

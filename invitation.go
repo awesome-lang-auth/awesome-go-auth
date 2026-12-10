@@ -923,7 +923,7 @@ func (s *Service) AcceptInvitation(ctx context.Context, in AcceptInvitationInput
 	activated.IsEmailVerified = true
 	var challenge *TwoFactorChallenge
 	if s.requiresTwoFactor(activated) {
-		if challenge, err = s.twoFactorChallenge(ctx, activated); err != nil {
+		if challenge, err = s.twoFactorChallenge(ctx, activated, []string{AMRPassword}); err != nil {
 			return s.abandonAcceptance(ctx, invitation, err)
 		}
 	}

@@ -80,11 +80,36 @@ func methodsOf(methods []string) []string {
 	return slices.Clone(methods)
 }
 
+// authContextClaims are the amr and auth_time claims of an access token minted
+// for a session with these methods, opened at authTime. amr is left out when
+// the session recorded no method, and auth_time when the session has no
+// opening time (a row written by a store that dropped it).
+func authContextClaims(methods []string, authTime time.Time) map[string]any {
+	claims := map[string]any{}
+	if len(methods) > 0 {
+		claims[ClaimAMR] = slices.Clone(methods)
+	}
+	if !authTime.IsZero() {
+		claims[ClaimAuthTime] = authTime.Unix()
+	}
+	return claims
+}
+
+// challengeClaims is the extra claim of a step-up or enrolment token: the first
+// factor its challenge followed, or nothing.
+func challengeClaims(first []string) map[string]any {
+	if len(first) == 0 {
+		return nil
+	}
+	return map[string]any{ClaimAMR: slices.Clone(first)}
+}
+
 // CompleteTOTPChallenge spends a TOTP code against a verified step-up token's
 // subject and opens the session: POST <prefix>/2fa/verify. The session's amr is
-// the subject's first factor followed by AMROTP.
+// the subject's first factor followed by AMROTP — ["pwd","otp"] after a
+// password login.
 func (s *Service) CompleteTOTPChallenge(ctx context.Context, subject TempTokenSubject, code string) (User, AuthTokens, error) {
-	return s.VerifyTOTP(ctx, subject.UserID, subject.TenantID, code)
+	return s.verifyTOTP(ctx, subject.UserID, subject.TenantID, code, withMethod(subject.AuthMethods, AMROTP))
 }
 
 // CompleteTOTPChallenge delegates to Service.CompleteTOTPChallenge.
@@ -92,4 +117,32 @@ func (a *Auth) CompleteTOTPChallenge(ctx context.Context, subject TempTokenSubje
 	return a.service.CompleteTOTPChallenge(ctx, subject, code)
 }
 
-var _ = time.Time{}
+// claimStrings reads a JSON array of strings, as encoding/json decodes one into
+// map[string]any. Anything else — absent, not an array, empty, an array holding
+// a non-string — is nil: an amr is read whole or not at all.
+func claimStrings(value any) []string {
+	items, ok := value.([]any)
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return nil
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// claimNumericDate reads a JWT NumericDate (seconds since the epoch) as
+// encoding/json decodes a number into map[string]any. Anything else is the
+// zero time.
+func claimNumericDate(value any) time.Time {
+	seconds, ok := value.(float64)
+	if !ok || seconds <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(int64(seconds), 0)
+}

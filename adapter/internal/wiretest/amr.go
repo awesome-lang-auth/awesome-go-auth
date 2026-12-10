@@ -144,12 +144,9 @@ func testAuthenticationMethods(t *testing.T, mount Mounter) {
 
 	t.Run("a magic link on its own carries amr [email]", func(t *testing.T) {
 		env := challengeEnv(t, mount, challengeOpts{mail: true})
-		env.Seed("amrlink@example.com")
-		AssertStatus(t, env.Do(env.Request(http.MethodPost, "/magic-link/send", map[string]any{
-			"email": "amrlink@example.com",
-		})), http.StatusOK)
+		user, _ := env.Seed("amrlink@example.com")
 		rec := env.Do(env.Request(http.MethodPost, "/magic-link/verify", map[string]any{
-			"token": env.Delivered.MagicLinks[0].Token,
+			"token": magicLinkToken(t, env, user),
 		}))
 		AssertStatus(t, rec, http.StatusOK)
 		assertAMR(t, Cookie(t, rec, hostAccess).Value, auth.AMREmail)

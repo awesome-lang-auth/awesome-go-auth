@@ -88,6 +88,7 @@ func (ad *Adapter) magicLinkVerify(c *gin.Context) {
 		// The service compares the ids, so a link belonging to another user is
 		// refused before any session exists; comparing them here would answer 401
 		// and still leave the owner with a session.
+		in.FirstFactors = subject.AuthMethods
 		_, tokens, err = ad.auth.VerifyMagicLinkForUser(c.Request.Context(), in, subject.UserID)
 	} else {
 		_, tokens, err = ad.auth.VerifyMagicLink(c.Request.Context(), in)
@@ -168,18 +169,19 @@ func (ad *Adapter) smsVerify(c *gin.Context) {
 		return
 	}
 	userID, tenantID := strings.TrimSpace(req.UserID), req.TenantID
+	var first []string
 	if auth.TwoFactorMode(req.Mode) {
 		subject, herr, ok := ad.auth.StepUpSubject(req.TempToken, auth.HTTPErrTempTokenRequired, auth.HTTPErrInvalidTempToken)
 		if !ok {
 			auth.WriteHTTPError(c.Writer, herr)
 			return
 		}
-		userID, tenantID = subject.UserID, subject.TenantID
+		userID, tenantID, first = subject.UserID, subject.TenantID, subject.AuthMethods
 	} else if userID == "" {
 		auth.WriteHTTPError(c.Writer, auth.HTTPErrUserIDRequired)
 		return
 	}
-	_, tokens, err := ad.auth.VerifySMSCode(c.Request.Context(), auth.SMSCodeVerifyInput{UserID: userID, TenantID: tenantID, Code: req.Code})
+	_, tokens, err := ad.auth.VerifySMSCode(c.Request.Context(), auth.SMSCodeVerifyInput{UserID: userID, TenantID: tenantID, Code: req.Code, FirstFactors: first})
 	if err != nil {
 		auth.WriteHTTPError(c.Writer, auth.SMSVerifyHTTPError(err))
 		return
@@ -286,7 +288,7 @@ func (ad *Adapter) twoFactorVerify(c *gin.Context) {
 		auth.WriteHTTPError(c.Writer, herr)
 		return
 	}
-	_, tokens, err := ad.auth.VerifyTOTP(c.Request.Context(), subject.UserID, subject.TenantID, req.TOTPCode)
+	_, tokens, err := ad.auth.CompleteTOTPChallenge(c.Request.Context(), subject, req.TOTPCode)
 	if err != nil {
 		auth.WriteHTTPError(c.Writer, auth.TOTPVerifyHTTPError(err))
 		return

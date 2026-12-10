@@ -668,7 +668,7 @@ func (s *OAuthService) HandleCallbackWithPolicy(
 	if err != nil {
 		return User{}, AuthTokens{}, err
 	}
-	tokens, err := authSvc.newSessionTokens(ctx, user)
+	tokens, err := authSvc.newSessionTokens(ctx, user, []string{AMROAuth})
 	return user, tokens, err
 }
 

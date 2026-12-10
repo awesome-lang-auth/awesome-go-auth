@@ -278,7 +278,10 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (AuthTokens,
 	if err != nil {
 		return AuthTokens{}, err
 	}
-	newAccess, _, err := s.issueToken(ctx, user, session.ID, "access", s.cfg.AccessTokenTTL)
+	// The access token carries the session's authentication context unchanged:
+	// a refresh proves possession of the refresh token, not a factor, so it
+	// neither adds a method nor moves auth_time.
+	newAccess, _, err := s.mintToken(ctx, user, session.ID, "access", s.cfg.AccessTokenTTL, authContextClaims(session.AuthMethods, session.CreatedAt))
 	if err != nil {
 		return AuthTokens{}, err
 	}
@@ -530,7 +533,12 @@ func (s *Service) publish(ctx context.Context, build func() Event) {
 // minted it, used it for the claims and dropped it. The split is the smallest
 // change that exposes it: every existing caller keeps the two-value signature
 // it was written against, and only the sites that publish take the third value.
-func (s *Service) issueSession(ctx context.Context, user User) (AuthTokens, string, error) {
+//
+// methods is what the opener verified, as RFC 8176 amr values in the order
+// they were presented (authentication_context.go): it is required so that no
+// new way of opening a session can forget to say what it proved. nil means the
+// opener cannot say (IssueTokensForUser), and the tokens then carry no amr.
+func (s *Service) issueSession(ctx context.Context, user User, methods []string) (AuthTokens, string, error) {
 	sessionID, err := newID("ses")
 	if err != nil {
 		return AuthTokens{}, "", err
@@ -539,11 +547,13 @@ func (s *Service) issueSession(ctx context.Context, user User) (AuthTokens, stri
 	if err != nil {
 		return AuthTokens{}, "", err
 	}
-	accessToken, _, err := s.issueToken(ctx, user, sessionID, "access", s.cfg.AccessTokenTTL)
+	// Read after the refresh token, as before amr existed, so CreatedAt never
+	// precedes the refresh token's own clock reading; auth_time is CreatedAt.
+	now := s.now()
+	accessToken, _, err := s.mintToken(ctx, user, sessionID, "access", s.cfg.AccessTokenTTL, authContextClaims(methods, now))
 	if err != nil {
 		return AuthTokens{}, "", err
 	}
-	now := s.now()
 	_, err = s.sessions.CreateSession(ctx, Session{
 		ID:               sessionID,
 		UserID:           user.ID,
@@ -551,6 +561,7 @@ func (s *Service) issueSession(ctx context.Context, user User) (AuthTokens, stri
 		RefreshTokenHash: hashToken(refreshToken),
 		CreatedAt:        now,
 		ExpiresAt:        refreshExp,
+		AuthMethods:      methodsOf(methods),
 	})
 	if err != nil {
 		return AuthTokens{}, "", err
@@ -558,8 +569,8 @@ func (s *Service) issueSession(ctx context.Context, user User) (AuthTokens, stri
 	return AuthTokens{AccessToken: accessToken, RefreshToken: refreshToken, ExpiresIn: s.cfg.AccessTokenTTL}, sessionID, nil
 }
 
-func (s *Service) newSessionTokens(ctx context.Context, user User) (AuthTokens, error) {
-	tokens, _, err := s.issueSession(ctx, user)
+func (s *Service) newSessionTokens(ctx context.Context, user User, methods []string) (AuthTokens, error) {
+	tokens, _, err := s.issueSession(ctx, user, methods)
 	return tokens, err
 }
 
@@ -582,8 +593,11 @@ func (s *Service) newSessionTokens(ctx context.Context, user User) (AuthTokens, 
 // account's, which it checks under Config.RevokeSessionsOnPasswordReset;
 // otherwise the login is refused as loginPassword refuses one — loginFailed,
 // with the address the request carried — and no success is raised.
+//
+// Every caller has just proven or set the password, so the session's amr is
+// ["pwd"].
 func (s *Service) completeLocalLogin(ctx context.Context, user User, login *LoginInput) (AuthTokens, error) {
-	tokens, sessionID, err := s.issueSession(ctx, user)
+	tokens, sessionID, err := s.issueSession(ctx, user, []string{AMRPassword})
 	if err != nil {
 		return AuthTokens{}, err
 	}
@@ -1145,7 +1159,7 @@ func (s *Service) VerifyMagicLink(ctx context.Context, in MagicLinkVerifyInput) 
 		}
 		user.IsEmailVerified = true
 	}
-	tokens, err := s.CompleteMagicLinkLogin(ctx, user)
+	tokens, err := s.completeMagicLinkLogin(ctx, user, []string{AMREmail})
 	if err != nil {
 		return User{}, AuthTokens{}, err
 	}
@@ -1194,8 +1208,17 @@ func (s *Service) ConsumeMagicLink(ctx context.Context, in MagicLinkVerifyInput)
 // and the decision to honour it is the caller's. Pass the User that
 // ConsumeMagicLink returned, not one looked up some other way. It does not mark
 // the address verified; VerifyMagicLink does that for the login path.
+//
+// The session's amr is ["email"]: the link is the login.
 func (s *Service) CompleteMagicLinkLogin(ctx context.Context, user User) (AuthTokens, error) {
-	tokens, sessionID, err := s.issueSession(ctx, user)
+	return s.completeMagicLinkLogin(ctx, user, []string{AMREmail})
+}
+
+// completeMagicLinkLogin is CompleteMagicLinkLogin with the session's methods:
+// ["email"] for the login, the challenge's first factor then "email" for the
+// step-up branch (VerifyMagicLinkForUser).
+func (s *Service) completeMagicLinkLogin(ctx context.Context, user User, methods []string) (AuthTokens, error) {
+	tokens, sessionID, err := s.issueSession(ctx, user, methods)
 	if err != nil {
 		return AuthTokens{}, err
 	}
@@ -1274,7 +1297,7 @@ func (s *Service) VerifySMSCode(ctx context.Context, in SMSCodeVerifyInput) (Use
 	if err != nil {
 		return User{}, AuthTokens{}, err
 	}
-	tokens, sessionID, err := s.issueSession(ctx, matched)
+	tokens, sessionID, err := s.issueSession(ctx, matched, withMethod(in.FirstFactors, AMRSMS))
 	if err != nil {
 		return User{}, AuthTokens{}, err
 	}
@@ -1489,7 +1512,14 @@ func (s *Service) VerifyTOTPSetup(ctx context.Context, userID, tenantID, secret,
 	return nil
 }
 
+// VerifyTOTP spends a TOTP code for userID and opens a session whose amr is
+// ["otp"]: called directly it knows no first factor. POST <prefix>/2fa/verify
+// calls CompleteTOTPChallenge, which records the challenge's first factor too.
 func (s *Service) VerifyTOTP(ctx context.Context, userID, tenantID, code string) (User, AuthTokens, error) {
+	return s.verifyTOTP(ctx, userID, tenantID, code, []string{AMROTP})
+}
+
+func (s *Service) verifyTOTP(ctx context.Context, userID, tenantID, code string, methods []string) (User, AuthTokens, error) {
 	user, err := s.users.GetUserByID(ctx, userID, tenantID)
 	if err != nil || !user.IsTOTPEnabled || user.TOTPSecret == "" {
 		return User{}, AuthTokens{}, ErrInvalidCredentials
@@ -1497,7 +1527,7 @@ func (s *Service) VerifyTOTP(ctx context.Context, userID, tenantID, code string)
 	if !validateTOTPCode(user.TOTPSecret, code, s.now()) {
 		return User{}, AuthTokens{}, ErrInvalidCode
 	}
-	tokens, sessionID, err := s.issueSession(ctx, user)
+	tokens, sessionID, err := s.issueSession(ctx, user, methods)
 	if err != nil {
 		return User{}, AuthTokens{}, err
 	}
