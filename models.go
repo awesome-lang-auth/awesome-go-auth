@@ -73,6 +73,14 @@ type User struct {
 	CustomClaims                 map[string]any
 	CreatedAt                    time.Time
 	UpdatedAt                    time.Time
+	// AuthMethods and AuthTime say how and when the session behind an access
+	// token was authenticated: its amr and auth_time claims. They are filled
+	// only on a principal built from a verified token (Auth.VerifyAccess, the
+	// adapters' middleware, UserFromRS256Claims) and are zero on a user read
+	// from a store, which records no authentication. Neither is persisted by a
+	// UserStore or projected onto PublicUser.
+	AuthMethods []string
+	AuthTime    time.Time
 }
 
 // LoginProviderLocal is the loginProvider a user without a recorded provider is
@@ -185,6 +193,18 @@ type Session struct {
 	CreatedAt        time.Time
 	ExpiresAt        time.Time
 	RevokedAt        *time.Time
+	// AuthMethods are the RFC 8176 amr values the session was opened with, in
+	// the order they were presented (AMRPassword, AMROTP, AMRSMS, AMREmail,
+	// AMROAuth): the amr claim of every access token the session mints,
+	// refresh after refresh. CreatedAt is its auth_time.
+	//
+	// It is empty for a session opened before the field existed, or by a path
+	// that cannot say how its user was proved (Service.IssueTokensForUser),
+	// and the tokens then carry no amr rather than a guess. A SessionStore
+	// persists it with the rest of the row; one that does not loses it on the
+	// first refresh, which fails closed: a check for a second factor refuses
+	// the session.
+	AuthMethods []string
 }
 
 // AuthTokens are the issued access/refresh pair.

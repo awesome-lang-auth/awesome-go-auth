@@ -173,6 +173,12 @@ const tokenTypeTemp = "temp"
 type TempTokenSubject struct {
 	UserID   string
 	TenantID string
+	// AuthMethods is the first factor the challenge followed — ["pwd"] after
+	// POST /login, ["oauth"] after an OAuth callback, ["email"] after
+	// link-verify — as the token recorded it when it was minted. It is nil for
+	// a token minted by the public IssueTempToken, which knows no first factor;
+	// completing such a challenge proves the second factor alone.
+	AuthMethods []string
 }
 
 // IssueTempToken mints the step-up token a 2FA challenge hands the client. Its
