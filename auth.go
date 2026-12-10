@@ -314,6 +314,42 @@ func WithIssueSessionOnRegister(enabled bool) Option {
 	}
 }
 
+// WithEmailVerificationMode sets Config.EmailVerificationMode: none, lazy or
+// strict (EmailVerificationModeNone, ...Lazy, ...Strict), matched without
+// regard to case or surrounding space.
+//
+//	auth.WithEmailVerificationMode(auth.EmailVerificationModeStrict)
+//
+// none, the default, is how the service has always behaved: Register marks
+// the address verified. lazy leaves it unverified and lets the account log in;
+// strict leaves it unverified and refuses POST <prefix>/login with
+// 403 EMAIL_NOT_VERIFIED until GET <prefix>/verify-email has consumed a link.
+// Until this option the mode was reachable only through NewWithConfig. An
+// unknown mode is refused by New, as NewService refuses it.
+func WithEmailVerificationMode(mode string) Option {
+	return func(b *authBuilder) error {
+		b.cfg.EmailVerificationMode = mode
+		return nil
+	}
+}
+
+// WithSendVerificationOnRegister sets Config.SendVerificationOnRegister:
+// whether a registration that leaves the address unverified (lazy or strict)
+// also mails the verification link, through the sender
+// WithEmailVerificationSender wired.
+//
+//	auth.WithSendVerificationOnRegister(true)
+//
+// Off by default, the reference's answer: register mails nothing. A failed
+// delivery is logged and does not fail the registration — see
+// Config.SendVerificationOnRegister.
+func WithSendVerificationOnRegister(enabled bool) Option {
+	return func(b *authBuilder) error {
+		b.cfg.SendVerificationOnRegister = enabled
+		return nil
+	}
+}
+
 // WithRevokeSessionsOnPasswordReset sets Config.RevokeSessionsOnPasswordReset:
 // whether a successful POST <prefix>/reset-password also revokes every live
 // session of the account, so that a password reset after a leak ends what the

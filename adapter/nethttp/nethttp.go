@@ -319,6 +319,9 @@ type registerRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
 	TenantID string `json:"tenantId"`
+	// EmailLang selects the language of the verification mail
+	// Config.SendVerificationOnRegister sends.
+	EmailLang string `json:"emailLang"`
 }
 
 type loginRequest struct {
@@ -333,7 +336,7 @@ func (a *Adapter) Register(w http.ResponseWriter, r *http.Request) {
 	if !auth.DecodeOptionalJSON(w, r, &req) {
 		return
 	}
-	user, tokens, err := a.auth.Register(r.Context(), auth.RegisterInput{Email: req.Email, Password: req.Password, TenantID: req.TenantID})
+	user, tokens, err := a.auth.Register(r.Context(), auth.RegisterInput{Email: req.Email, Password: req.Password, TenantID: req.TenantID, LinkBase: a.linkBase(r), Lang: req.EmailLang})
 	if err != nil {
 		auth.WriteServiceError(w, err)
 		return

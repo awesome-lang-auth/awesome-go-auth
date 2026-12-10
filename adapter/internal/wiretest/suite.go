@@ -55,6 +55,7 @@ const (
 func Run(t *testing.T, mount Mounter) {
 	t.Run("Register", func(t *testing.T) { testRegister(t, mount) })
 	t.Run("RegisterSession", func(t *testing.T) { testRegisterSession(t, mount) })
+	t.Run("RegisterVerification", func(t *testing.T) { testRegisterVerification(t, mount) })
 	t.Run("Login", func(t *testing.T) { testLogin(t, mount) })
 	t.Run("Refresh", func(t *testing.T) { testRefresh(t, mount) })
 	t.Run("RefreshSecret", func(t *testing.T) { testRefreshSecret(t, mount) })

@@ -166,6 +166,31 @@ type Config struct {
 	// answers the plain 201 and the account logs in through the login's own
 	// gates.
 	IssueSessionOnRegister bool
+	// SendVerificationOnRegister decides whether POST <prefix>/register — and
+	// Service.Register — also mails the new account its verification link: when
+	// true and the account was created unverified (EmailVerificationMode lazy or
+	// strict), Register mints the token, stores it and delivers it exactly as
+	// POST <prefix>/send-verification-email would, with the link base and
+	// language the request carried (RegisterInput.LinkBase, RegisterInput.Lang).
+	//
+	// It is what makes EmailVerificationModeStrict usable on its own: under
+	// strict the new account cannot log in, and /send-verification-email is
+	// authenticated, so without this option nothing hands the account its
+	// first link unless the host sends it itself (the reference leaves that to
+	// options.onRegister). Under none the address is verified at once and
+	// nothing is mailed; without a SendEmailVerification sender, or with a
+	// UserStore that is no EmailVerificationStore, nothing is mailed either.
+	//
+	// A failed mint, store write or delivery does not fail the registration:
+	// the account exists by then, and an error would send the client into a
+	// retry that answers 409 USER_EXISTS. The failure is logged through
+	// Logger; the account gets a new link from /send-verification-email once
+	// signed in (lazy), or signs in by magic link, which verifies the address
+	// (strict).
+	//
+	// False — the zero value and DefaultConfig's — is the reference's answer:
+	// its register route mails nothing. WithSendVerificationOnRegister sets it.
+	SendVerificationOnRegister bool
 	// RevokeSessionsOnPasswordReset decides whether a successful POST
 	// <prefix>/reset-password — and Service.ResetPassword — also ends every
 	// session the account holds: when true, once the new password is stored

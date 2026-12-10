@@ -219,6 +219,11 @@ type RegisterInput struct {
 	Email    string
 	Password string
 	TenantID string
+	// LinkBase and Lang are what EmailVerificationInput's are, for the
+	// verification mail Config.SendVerificationOnRegister sends; the adapters
+	// fill them from the request, and they are ignored when the option is off.
+	LinkBase string
+	Lang     string
 }
 
 // LoginInput is the payload used for user authentication.

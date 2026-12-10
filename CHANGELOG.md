@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Email verification mode reachable through Options
+
+A host composed from Options (`New`) could not set
+`Config.EmailVerificationMode`, so it always ran `none`: a self-registered
+address counted as verified at once. And under `strict` nothing handed a new
+account its first link, because `/send-verification-email` is authenticated.
+
+#### Added
+- **`WithEmailVerificationMode(mode)`** sets `Config.EmailVerificationMode`
+  (`none`, `lazy`, `strict`); an unknown mode is refused by `New`. The default
+  stays `none`, so nothing changes for a deployment that does not set it.
+- **`Config.SendVerificationOnRegister` and
+  `WithSendVerificationOnRegister(bool)`**, off by default: a registration that
+  leaves the address unverified (`lazy`, `strict`) also mails the verification
+  link through the `SendEmailVerification` sender, with the request's link base
+  and `emailLang`. A failed send is logged and does not fail the registration.
+  Registered as deviation `register-sends-verification-email`.
+- **`RegisterInput.LinkBase` and `RegisterInput.Lang`**, filled by the nethttp,
+  chi, gin and echo adapters from the request (`emailLang` in the register
+  body, documented in the OpenAPI `RegisterInput` schema).
+
 ### U8: authentication context on access tokens (`amr`, `auth_time`)
 
 Every access token now says how its session was authenticated (RFC 8176

@@ -91,6 +91,7 @@ var wantDeviationIDs = []string{
 	"password-policy-on-reset-and-change",
 	"refresh-secret-falls-back-to-secret",
 	"register-issues-a-session",
+	"register-sends-verification-email",
 	"register-route-is-always-mounted",
 	"reset-password-can-revoke-sessions",
 	"resource-server-gates-all-credential-routes",
@@ -208,6 +209,11 @@ var wantClaims = map[string][]string{
 	// divergence every deployment carries); and — the part that must survive
 	// every reword — that the email verification gate wins over the option,
 	// which is what nik2208/awesome-go-auth#21 was filed about.
+	"register-sends-verification-email": {
+		"Config.SendVerificationOnRegister", "WithSendVerificationOnRegister(true)", "off by default",
+		"lazy", "strict", "emailLang", "/send-verification-email", "409 USER_EXISTS",
+		"options.onRegister", "performSendVerificationEmail",
+	},
 	"register-issues-a-session": {
 		"201", "userId", "accessToken", "refreshToken", "Set-Cookie",
 		"sendTokens", "POST /login", "off by default",
