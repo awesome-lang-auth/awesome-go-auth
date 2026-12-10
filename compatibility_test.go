@@ -84,6 +84,7 @@ var wantDeviationIDs = []string{
 	"link-request-exempts-bearer-from-csrf",
 	"link-verify-asks-for-the-second-factor",
 	"link-verify-second-contact",
+	"access-token-carries-amr-and-auth-time",
 	"oauth-2fa-redirect-is-built-on-the-conflict-origin",
 	"oauth-provisioning-is-a-policy-not-a-function",
 	"one-time-tokens-are-base64url",
@@ -185,6 +186,7 @@ var wantClaims = map[string][]string{
 	},
 	"advertised-2fa-methods-require-store-support": {"available2faMethods", "501"},
 	"link-verify-asks-for-the-second-factor":       {"loginAfterLinking", "requiresTwoFactor", "2FA_SETUP_REQUIRED", "issueTokens"},
+	"access-token-carries-amr-and-auth-time":       {"amr", "auth_time", "IssueTokensForUser", "User.AuthMethods"},
 	"link-verify-second-contact":                   {"Config.LinkSecondFactor", "LINK_SECOND_FACTOR_REQUIRED", "LINK_SECOND_FACTOR_INVALID", "burns"},
 	"link-claims-an-unverified-account":            {"password", "session", "verified", "EmailVerificationModeNone"},
 	"oauth-2fa-redirect-is-built-on-the-conflict-origin": {

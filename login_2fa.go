@@ -228,7 +228,7 @@ func (s *Service) LoginWithChallenge(ctx context.Context, in LoginInput) (LoginR
 	// oracle that hands a step-up credential to whoever guesses an address, and
 	// that credential stands in for the password on every route in §3.
 	if secondFactor {
-		challenge, err := s.twoFactorChallenge(ctx, user)
+		challenge, err := s.twoFactorChallenge(ctx, user, []string{AMRPassword})
 		if err != nil {
 			return zero, err
 		}
@@ -259,16 +259,20 @@ func (s *Service) LoginWithChallenge(ctx context.Context, in LoginInput) (LoginR
 // The enrolment token is minted only under Config.EnrolOnLogin. Without it the
 // setup-required branch carries the step-up token, as it did before the option
 // existed: no route completes it, and the account is enrolled out of band.
-func (s *Service) twoFactorChallenge(ctx context.Context, user User) (*TwoFactorChallenge, error) {
+//
+// first is the factor the user has already presented (["pwd"] after a
+// password); the token records it, and the session that completes the
+// challenge carries it ahead of the second.
+func (s *Service) twoFactorChallenge(ctx context.Context, user User, first []string) (*TwoFactorChallenge, error) {
 	if s.cfg.EnrolOnLogin && s.mustEnrolSecondFactor(user) {
-		token, err := s.issueEnrolmentToken(ctx, user)
+		token, err := s.issueEnrolmentTokenAfter(ctx, user, first)
 		if err != nil {
 			return nil, err
 		}
 		return &TwoFactorChallenge{TempToken: token, Methods: []string{}, SetupRequired: true}, nil
 	}
 	methods := s.availableTwoFactorMethods(user)
-	token, err := s.IssueTempToken(ctx, user)
+	token, err := s.issueTempToken(ctx, user, first)
 	if err != nil {
 		return nil, err
 	}

@@ -459,6 +459,9 @@ func NewMemorySessionStore() *MemorySessionStore {
 func (s *MemorySessionStore) CreateSession(_ context.Context, session Session) (Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The stored row keeps its own copy of the methods, so a caller editing
+	// the slice it passed cannot rewrite the session's amr.
+	session.AuthMethods = methodsOf(session.AuthMethods)
 	s.byID[session.ID] = session
 	s.byTokenHashed[session.RefreshTokenHash] = session.ID
 	return session, nil
@@ -507,6 +510,7 @@ func (s *MemorySessionStore) UpdateSession(_ context.Context, session Session) e
 		delete(s.byTokenHashed, current.RefreshTokenHash)
 		s.byTokenHashed[session.RefreshTokenHash] = session.ID
 	}
+	session.AuthMethods = methodsOf(session.AuthMethods)
 	s.byID[session.ID] = session
 	return nil
 }

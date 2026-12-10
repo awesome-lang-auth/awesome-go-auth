@@ -140,6 +140,20 @@ var ErrMagicLinkOwnerMismatch = errors.New("auth: magic link belongs to another 
 // ConsumeMagicLink, the owner comparison, and CompleteMagicLinkLogin — the
 // general split, with the one predicate the routes need built in.
 func (s *Service) VerifyMagicLinkForUser(ctx context.Context, in MagicLinkVerifyInput, userID string) (User, AuthTokens, error) {
+	return s.verifyMagicLinkForUser(ctx, in, userID, []string{AMREmail})
+}
+
+// CompleteMagicLinkChallenge spends a magic link against a verified step-up
+// token's subject and opens the session: POST <prefix>/magic-link/verify in
+// mode "2fa". It is VerifyMagicLinkForUser for the subject's user, with the
+// subject's first factor ahead of AMREmail in the session's amr — ["pwd","email"]
+// after a password login. As with CompleteTOTPChallenge, the first factor can
+// only come from a subject Service.VerifyTempToken returned.
+func (s *Service) CompleteMagicLinkChallenge(ctx context.Context, subject TempTokenSubject, token string) (User, AuthTokens, error) {
+	return s.verifyMagicLinkForUser(ctx, MagicLinkVerifyInput{Token: token}, subject.UserID, withMethod(subject.AuthMethods, AMREmail))
+}
+
+func (s *Service) verifyMagicLinkForUser(ctx context.Context, in MagicLinkVerifyInput, userID string, amr []string) (User, AuthTokens, error) {
 	user, err := s.ConsumeMagicLink(ctx, in)
 	if err != nil {
 		return User{}, AuthTokens{}, err
@@ -147,7 +161,7 @@ func (s *Service) VerifyMagicLinkForUser(ctx context.Context, in MagicLinkVerify
 	if user.ID != userID {
 		return User{}, AuthTokens{}, ErrMagicLinkOwnerMismatch
 	}
-	tokens, err := s.CompleteMagicLinkLogin(ctx, user)
+	tokens, err := s.completeMagicLinkLogin(ctx, user, amr)
 	if err != nil {
 		return User{}, AuthTokens{}, err
 	}
@@ -173,13 +187,25 @@ const tokenTypeTemp = "temp"
 type TempTokenSubject struct {
 	UserID   string
 	TenantID string
+	// AuthMethods is the first factor the challenge followed — ["pwd"] after
+	// POST /login, ["oauth"] after an OAuth callback, ["email"] after
+	// link-verify — as the token recorded it when it was minted. It is nil for
+	// a token minted by the public IssueTempToken, which knows no first factor;
+	// completing such a challenge proves the second factor alone.
+	AuthMethods []string
 }
 
 // IssueTempToken mints the step-up token a 2FA challenge hands the client. Its
 // lifetime is Config.TempTokenTTL, 5 minutes by default, matching the
 // reference's hardcoded '5m'.
 func (s *Service) IssueTempToken(ctx context.Context, user User) (string, error) {
-	token, _, err := s.issueToken(ctx, user, "", tokenTypeTemp, s.cfg.TempTokenTTL)
+	return s.issueTempToken(ctx, user, nil)
+}
+
+// issueTempToken is IssueTempToken recording the first factor the challenge
+// follows, which the session completing it carries ahead of the second.
+func (s *Service) issueTempToken(ctx context.Context, user User, first []string) (string, error) {
+	token, _, err := s.mintToken(ctx, user, "", tokenTypeTemp, s.cfg.TempTokenTTL, challengeClaims(first))
 	return token, err
 }
 
@@ -190,7 +216,7 @@ func (s *Service) VerifyTempToken(token string) (TempTokenSubject, error) {
 	if err != nil {
 		return TempTokenSubject{}, err
 	}
-	return TempTokenSubject{UserID: claims.Sub, TenantID: claims.Tid}, nil
+	return TempTokenSubject{UserID: claims.Sub, TenantID: claims.Tid, AuthMethods: methodsOf(claims.Amr)}, nil
 }
 
 // FindUser resolves a user by id, or by email when no id is given. The
@@ -501,6 +527,11 @@ func (a *Auth) VerifyMagicLinkForUser(ctx context.Context, in MagicLinkVerifyInp
 	return a.service.VerifyMagicLinkForUser(ctx, in, userID)
 }
 
+// CompleteMagicLinkChallenge delegates to Service.CompleteMagicLinkChallenge.
+func (a *Auth) CompleteMagicLinkChallenge(ctx context.Context, subject TempTokenSubject, token string) (User, AuthTokens, error) {
+	return a.service.CompleteMagicLinkChallenge(ctx, subject, token)
+}
+
 // ConsumeMagicLink delegates to Service.ConsumeMagicLink: verify and burn the
 // link, issue nothing, so the caller can refuse before a session exists.
 func (a *Auth) ConsumeMagicLink(ctx context.Context, in MagicLinkVerifyInput) (User, error) {
@@ -521,6 +552,11 @@ func (a *Auth) SendSMSCode(ctx context.Context, in SMSCodeSendInput) (string, er
 // VerifySMSCode delegates to Service.VerifySMSCode.
 func (a *Auth) VerifySMSCode(ctx context.Context, in SMSCodeVerifyInput) (User, AuthTokens, error) {
 	return a.service.VerifySMSCode(ctx, in)
+}
+
+// CompleteSMSChallenge delegates to Service.CompleteSMSChallenge.
+func (a *Auth) CompleteSMSChallenge(ctx context.Context, subject TempTokenSubject, code string) (User, AuthTokens, error) {
+	return a.service.CompleteSMSChallenge(ctx, subject, code)
 }
 
 // StartTOTPEnrolment delegates to Service.StartTOTPEnrolment.

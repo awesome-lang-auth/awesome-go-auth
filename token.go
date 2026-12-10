@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,11 @@ type tokenClaims struct {
 	// Cred is the enrolment token's binding to the credential that minted it
 	// (enrolmentCredential); no other type carries it.
 	Cred string `json:"cred,omitempty"`
+	// Amr is the first factor a step-up or enrolment token's challenge
+	// followed (TempTokenSubject.AuthMethods). Access tokens carry the same
+	// claim for the whole session; parseToken's callers read it only on the
+	// two challenge types.
+	Amr []string `json:"amr,omitempty"`
 }
 
 // joseHeader is the JWT header of an issued token.
@@ -41,7 +47,14 @@ type joseHeader struct {
 // instead of letting the mapping vanish silently on every mint; the seven
 // assignments in issueToken are the reservation itself, and
 // TestReservedClaimNames_MatchIssueToken pins that the two agree.
-var reservedClaimNames = []string{"sid", "tid", "jti", "typ", "iss", "iat", "exp"}
+var reservedClaimNames = []string{"sid", "tid", "jti", "typ", "iss", "iat", "exp", ClaimAMR, ClaimAuthTime}
+
+// authContextClaimNames are the two reserved names mintToken writes only from
+// the session (or the challenge) and never from a hook. Unlike the other seven
+// they are removed in every spelling encoding/json would decode into the same
+// field (strings.EqualFold), because tokenClaims reads amr back on the
+// challenge tokens and a hook's "AMR" must not stand in for a missing "amr".
+var authContextClaimNames = []string{ClaimAMR, ClaimAuthTime}
 
 // isReservedClaim reports whether name is one of reservedClaimNames. The
 // match is exact: claim names are case-sensitive, and "Exp" is a claim of the
@@ -120,6 +133,13 @@ func (s *Service) mintToken(ctx context.Context, user User, sessionID, tokenType
 	// gets the same guarantee for its own session claims by assigning sid after
 	// the merge (auth.router.ts:433) and stripping iat/exp before signing
 	// (token.service.ts:19). These seven names are reservedClaimNames.
+	for key := range payloadClaims {
+		for _, reserved := range authContextClaimNames {
+			if strings.EqualFold(key, reserved) {
+				delete(payloadClaims, key)
+			}
+		}
+	}
 	payloadClaims["sid"] = sessionID
 	payloadClaims["tid"] = user.TenantID
 	payloadClaims["jti"] = jti

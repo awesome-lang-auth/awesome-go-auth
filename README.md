@@ -106,6 +106,25 @@ func main() {
   `auth.HTTPConfig` (mount prefix, cookie policy, CSRF) and written through the
   shared helpers in `wire.go`.
 
+## Authentication context (`amr`, `auth_time`)
+
+Every access token carries `amr` (RFC 8176: the methods that opened its
+session, in order) and `auth_time` (when the session opened; a refresh does
+not move it). A password login gives `["pwd"]`, a password then TOTP
+`["pwd","otp"]`; see the deviation `access-token-carries-amr-and-auth-time`
+below for every path. The verifier exposes both on the principal:
+
+```go
+user, err := a.VerifyAccess(ctx, accessToken) // or auth.UserFromContext in a handler
+if err != nil || !user.HasSecondFactor() || time.Since(user.AuthTime) > 10*time.Minute {
+	// ask the user to sign in again with the second factor
+}
+```
+
+A session opened by `IssueTokensForUser` or the IdP code exchange carries no
+`amr`, so such a check refuses it. There is no step-up route: a fresh second
+factor means a fresh sign-in.
+
 ## HTTP wire conventions
 
 The HTTP surface follows the `awesome-node-auth` contract the family clients
@@ -643,6 +662,32 @@ revision the whole contract was extracted from.
 - **Why**: The emailed token proves the mailbox, which is one factor; an account
   that enrolled a second one is signed in through this route without it
   otherwise. Both answers are bodies a client already handles on `POST /login`.
+
+### Access tokens say how and when their session was authenticated (`amr`, `auth_time`)
+
+`access-token-carries-amr-and-auth-time`
+
+- **Surface**: Every access token this port mints; `Auth.VerifyAccess`,
+  `UserFromRS256Claims` and the middleware principal.
+- **This port**: Each session records the RFC 8176 `amr` values of what opened
+  it, in order: `["pwd"]` for a password login, `["pwd","otp"]` /
+  `["pwd","sms"]` / `["pwd","email"]` when `/2fa/verify`, `/sms/verify` or
+  `/magic-link/verify` in mode 2fa completes the challenge, `["email"]` or
+  `["sms"]` for a magic-link or SMS login, `["oauth"]` for an OAuth callback
+  (then `["oauth","otp"]` through its challenge), `["email"]` for `link-verify`
+  with `loginAfterLinking` (`["email","otp"]` or `["email","sms"]` after the
+  second contact), and nothing for `IssueTokensForUser` or the IdP code
+  exchange. Every access token of the session, refresh after refresh, carries it
+  as `amr` with `auth_time` (the session's opening, which a refresh does not
+  move). Both names are reserved: a claims hook cannot set them in any spelling.
+  The verifier exposes them as `User.AuthMethods` and `User.AuthTime`.
+- **The reference**: The access token is `buildPayload(user)` plus `sid`; a
+  password login and a password-and-TOTP login mint the same claims
+  (`auth.router.ts:378-384`, `auth.router.ts:433`).
+- **Why**: A resource server guarding a sensitive action needs, from the token
+  alone, whether the session presented a second factor and how long ago:
+  `isTotpEnabled` records enrolment, not a factor used, and `iat` moves at every
+  refresh.
 
 ### `link-verify` can ask for the account's second contact before linking
 

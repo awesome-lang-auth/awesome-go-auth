@@ -716,13 +716,13 @@ func (a *Auth) OAuthComplete(ctx context.Context, in OAuthCompleteInput) (OAuthC
 	// counterpart for; the reference asks only of the account's own TOTP and
 	// require2FA.
 	if a.service.requiresTwoFactor(user) {
-		challenge, err := a.service.redirectTwoFactorChallenge(ctx, user)
+		challenge, err := a.service.redirectTwoFactorChallenge(ctx, user, []string{AMROAuth})
 		if err != nil {
 			return OAuthCompleteResult{RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, err
 		}
 		return OAuthCompleteResult{User: user, Challenge: challenge, RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, nil
 	}
-	tokens, err := a.service.newSessionTokens(ctx, user)
+	tokens, err := a.service.newSessionTokens(ctx, user, []string{AMROAuth})
 	if err != nil {
 		return OAuthCompleteResult{RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, err
 	}
@@ -866,9 +866,9 @@ func (c HTTPConfig) AccountConflictLink(siteURL, provider, email string) string 
 // account that must enrol first gets the step-up token instead, typed temp,
 // which completes nothing for an account with no factor, and SetupRequired:
 // it enrols through a password login, whose answer is a body.
-func (s *Service) redirectTwoFactorChallenge(ctx context.Context, user User) (*TwoFactorChallenge, error) {
+func (s *Service) redirectTwoFactorChallenge(ctx context.Context, user User, first []string) (*TwoFactorChallenge, error) {
 	methods := s.availableTwoFactorMethods(user)
-	token, err := s.IssueTempToken(ctx, user)
+	token, err := s.issueTempToken(ctx, user, first)
 	if err != nil {
 		return nil, err
 	}
@@ -1183,7 +1183,7 @@ func (a *Auth) LinkVerify(ctx context.Context, in LinkVerifyInput) (LinkVerifyRe
 
 	// Config.LinkSecondFactor: the account's second contact before anything is
 	// written (link_second_factor.go).
-	secondFactorProven, ask, err := a.linkSecondFactorGate(ctx, key, meta, in)
+	provenFactor, ask, err := a.linkSecondFactorGate(ctx, key, meta, in)
 	if err != nil {
 		return LinkVerifyResult{}, err
 	}
@@ -1248,14 +1248,20 @@ func (a *Auth) LinkVerify(ctx context.Context, in LinkVerifyInput) (LinkVerifyRe
 		return LinkVerifyResult{}, ErrInvalidCredentials
 	}
 	// A second factor proven above is the one a challenge would ask for.
-	if !secondFactorProven && a.service.requiresTwoFactor(user) {
-		challenge, err := a.service.twoFactorChallenge(ctx, user)
+	// The link token proved the mailbox: the session's first factor is
+	// "email", and the second contact proven above (OR-88) follows it.
+	methods := []string{AMREmail}
+	if provenFactor != "" {
+		methods = withMethod(methods, provenFactor)
+	}
+	if provenFactor == "" && a.service.requiresTwoFactor(user) {
+		challenge, err := a.service.twoFactorChallenge(ctx, user, methods)
 		if err != nil {
 			return LinkVerifyResult{}, err
 		}
 		return LinkVerifyResult{User: user, Challenge: challenge}, nil
 	}
-	tokens, err := a.service.newSessionTokens(ctx, user)
+	tokens, err := a.service.newSessionTokens(ctx, user, methods)
 	if err != nil {
 		return LinkVerifyResult{}, err
 	}
@@ -1273,7 +1279,9 @@ func (s *Service) IssueTokensForUser(ctx context.Context, userID, tenantID strin
 	if err != nil {
 		return User{}, AuthTokens{}, ErrInvalidCredentials
 	}
-	tokens, err := s.newSessionTokens(ctx, user)
+	// nil: the caller vouches for the user, and the session says nothing
+	// about how they were proved (no amr).
+	tokens, err := s.newSessionTokens(ctx, user, nil)
 	if err != nil {
 		return User{}, AuthTokens{}, err
 	}

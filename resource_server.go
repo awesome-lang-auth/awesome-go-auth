@@ -632,6 +632,12 @@ var HTTPErrInvalidTokenRS = HTTPError{
 // builds its principal with this same function, from the claims of a locally
 // verified HS256 token. Both are the same six base claims plus tid, because
 // issueToken writes exactly them (token.go).
+//
+// The authentication context is read too: amr into AuthMethods and auth_time
+// into AuthTime (authentication_context.go). They are the OIDC Core claims of
+// those names, so a remote issuer that sets them is read the same way. A claim
+// that is absent or of the wrong type leaves its field zero, and an amr holding
+// anything but strings is dropped whole rather than in part.
 func UserFromRS256Claims(claims map[string]any) User {
 	str := func(name string) string {
 		v, _ := claims[name].(string)
@@ -649,6 +655,8 @@ func UserFromRS256Claims(claims map[string]any) User {
 		LoginProvider:   str("loginProvider"),
 		IsEmailVerified: boolean("isEmailVerified"),
 		IsTOTPEnabled:   boolean("isTotpEnabled"),
+		AuthMethods:     claimStrings(claims[ClaimAMR]),
+		AuthTime:        claimNumericDate(claims[ClaimAuthTime]),
 	}
 	if len(claims) > 0 {
 		user.CustomClaims = make(map[string]any, len(claims))

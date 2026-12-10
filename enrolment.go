@@ -104,8 +104,19 @@ func (s *Service) mustEnrolSecondFactor(user User) bool {
 // It carries the cred claim, written after the hook merge like the session
 // claims, so no hook can forge or drop it.
 func (s *Service) issueEnrolmentToken(ctx context.Context, user User) (string, error) {
-	token, _, err := s.mintToken(ctx, user, "", tokenTypeEnrolment, s.cfg.enrolmentTokenTTL(),
-		map[string]any{"cred": s.enrolmentCredential(user)})
+	return s.issueEnrolmentTokenAfter(ctx, user, nil)
+}
+
+// issueEnrolmentTokenAfter is issueEnrolmentToken recording the first factor
+// the challenge followed (the amr claim, as on the step-up token), which the
+// session CompleteTOTPEnrolment opens carries ahead of "otp".
+func (s *Service) issueEnrolmentTokenAfter(ctx context.Context, user User, first []string) (string, error) {
+	extra := challengeClaims(first)
+	if extra == nil {
+		extra = map[string]any{}
+	}
+	extra["cred"] = s.enrolmentCredential(user)
+	token, _, err := s.mintToken(ctx, user, "", tokenTypeEnrolment, s.cfg.enrolmentTokenTTL(), extra)
 	return token, err
 }
 
@@ -245,7 +256,8 @@ func (s *Service) CompleteTOTPEnrolment(ctx context.Context, enrolmentToken, sec
 	}
 	user.IsTOTPEnabled = true
 	user.TOTPSecret = minted
-	tokens, sessionID, err := s.issueSession(ctx, user)
+	// The challenge's first factor, then the code of the factor just enrolled.
+	tokens, sessionID, err := s.issueSession(ctx, user, withMethod(claims.Amr, AMROTP))
 	if err != nil {
 		return User{}, AuthTokens{}, err
 	}
