@@ -21,8 +21,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// registerSessionEnv builds an env from a whole Config, which is the only way
-// to reach EmailVerificationMode from outside the package: it has no Option.
+// registerSessionEnv builds an env from a whole Config (NewWithConfig), the
+// other way besides WithEmailVerificationMode to reach EmailVerificationMode
+// from outside the package.
 func registerSessionEnv(t *testing.T, mount Mounter, tweak func(*auth.Config)) *Env {
 	t.Helper()
 	cfg := auth.DefaultConfig("01234567890123456789012345678901")

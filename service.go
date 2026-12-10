@@ -185,6 +185,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (User, AuthTok
 			Data:   map[string]any{"email": created.Email, "method": registerMethodDefault},
 		}
 	})
+	s.sendVerificationOnRegister(ctx, created, in)
 	if !s.registerIssuesSession(created) {
 		return created, zeroTokens, nil
 	}
@@ -195,6 +196,31 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (User, AuthTok
 		return User{}, zeroTokens, err
 	}
 	return created, tokens, nil
+}
+
+// sendVerificationOnRegisterFailedLog is the Logger format of a verification
+// mail Register could not send (Config.SendVerificationOnRegister).
+const sendVerificationOnRegisterFailedLog = "auth: register: the verification mail for user %s was not sent: %v"
+
+// sendVerificationOnRegister mails the account Register has just created its
+// verification link, when Config.SendVerificationOnRegister is on and the
+// address was left unverified. It never fails the registration: see
+// Config.SendVerificationOnRegister.
+func (s *Service) sendVerificationOnRegister(ctx context.Context, created User, in RegisterInput) {
+	if !s.cfg.SendVerificationOnRegister || created.IsEmailVerified || s.cfg.SendEmailVerification == nil {
+		return
+	}
+	if _, ok := s.users.(EmailVerificationStore); !ok {
+		return
+	}
+	if _, err := s.SendVerificationEmailToken(ctx, EmailVerificationInput{
+		UserID:   created.ID,
+		TenantID: created.TenantID,
+		LinkBase: in.LinkBase,
+		Lang:     in.Lang,
+	}); err != nil {
+		s.logf(sendVerificationOnRegisterFailedLog, created.ID, err)
+	}
 }
 
 // registerIssuesSession reports whether Register opens a session for the

@@ -15,8 +15,8 @@ import (
 // ordered, and the JSON the two features objects encode as — including the
 // reduced one, whose whole point is that it is shorter.
 
-// uiTestAuth builds an Auth from a Config, which is the only way to reach
-// EmailVerificationMode: it has no Option, deliberately (see NewWithConfig).
+// uiTestAuth builds an Auth from a whole Config (NewWithConfig), which reaches
+// EmailVerificationMode as WithEmailVerificationMode does.
 func uiTestAuth(t *testing.T, cfg Config, opts ...Option) *Auth {
 	t.Helper()
 	a, err := NewWithConfig(cfg, opts...)

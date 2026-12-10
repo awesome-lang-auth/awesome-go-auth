@@ -1060,6 +1060,43 @@ func CompatibilityNotes() APICompatibilityNotes {
 				},
 			},
 			{
+				ID: "register-sends-verification-email",
+				Title: "`register` can also mail the verification link, when the instance opts in — " +
+					"`Config.SendVerificationOnRegister`, off by default",
+				Surface: "`POST <prefix>/register`, and its optional `emailLang` body field",
+				Behaviour: "By default mails nothing, the reference's answer. " +
+					"`Config.SendVerificationOnRegister` (`WithSendVerificationOnRegister(true)`) is an " +
+					"addition: when the account was created unverified — `EmailVerificationMode` " +
+					"`lazy` or `strict` — the registration mints, stores and delivers the " +
+					"verification token exactly as `POST /send-verification-email` would, through the " +
+					"`SendEmailVerification` sender, with the request's link base and its `emailLang`. " +
+					"Under `none` the address is verified at once and nothing is mailed; without a " +
+					"sender, or with a store that holds no verification token, nothing is mailed " +
+					"either. A failed mint, store write or delivery is logged and does not change " +
+					"the answer: the account exists by then, and an error would send the client into " +
+					"a retry that answers `409 USER_EXISTS`.",
+				Reference: "Its register route mails nothing at the pinned revision: the host sends " +
+					"the first link from its own `options.onRegister`, and the library's " +
+					"`performSendVerificationEmail` is shared only by the authenticated " +
+					"`/send-verification-email`, the admin route and the configurator helper.",
+				Citations: []string{
+					"auth.router.ts:421-462",
+					"auth-config.model.ts:301",
+				},
+				Why: "Under `strict` a new account cannot log in, and `/send-verification-email` is " +
+					"authenticated, so a host composed from Options — with no `onRegister` of its " +
+					"own — had no way to hand the account its first link: the mode could not be " +
+					"turned on without locking every new account out. The option keeps the " +
+					"reference's answer by default and puts the send where the account is created.",
+				Notes: []DeviationNote{
+					{
+						Label: "Matching the reference exactly",
+						Text: "Leave the option off, the default, and send the first link from the " +
+							"host after the registration.",
+					},
+				},
+			},
+			{
 				ID:      "ui-config-verify-email-follows-the-effective-mode",
 				Title:   "`ui/config`: `features.verifyEmail` follows the effective verification mode",
 				Surface: "`GET <prefix>/ui/config`, the `features.verifyEmail` flag",

@@ -677,6 +677,10 @@ func openAPISchemas() map[string]any {
 				"email":    map[string]any{"type": "string", "format": "email"},
 				"password": map[string]any{"type": "string", "minLength": 8},
 				"tenantId": str,
+				"emailLang": map[string]any{
+					"type":        "string",
+					"description": "Language of the verification mail Config.SendVerificationOnRegister sends; ignored otherwise",
+				},
 			},
 		},
 		"LoginInput": map[string]any{

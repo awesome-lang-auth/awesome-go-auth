@@ -334,11 +334,14 @@ func (ad *Adapter) register(c echo.Context) error {
 		Email    string `json:"email"`
 		Password string `json:"password"`
 		TenantID string `json:"tenantId"`
+		// EmailLang selects the language of the verification mail
+		// Config.SendVerificationOnRegister sends.
+		EmailLang string `json:"emailLang"`
 	}
 	if !auth.DecodeOptionalJSON(c.Response(), c.Request(), &req) {
 		return nil
 	}
-	user, tokens, err := ad.auth.Register(c.Request().Context(), auth.RegisterInput{Email: req.Email, Password: req.Password, TenantID: req.TenantID})
+	user, tokens, err := ad.auth.Register(c.Request().Context(), auth.RegisterInput{Email: req.Email, Password: req.Password, TenantID: req.TenantID, LinkBase: ad.linkBase(c.Request()), Lang: req.EmailLang})
 	if err != nil {
 		auth.WriteServiceError(c.Response(), err)
 		return nil
