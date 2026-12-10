@@ -253,6 +253,16 @@ func WithRequire2FA(enabled bool) Option {
 	}
 }
 
+// WithLinkSecondFactor sets Config.LinkSecondFactor: on the conflict path of
+// POST <prefix>/link-verify, an account with a second contact proves it before
+// the provider identity is linked.
+func WithLinkSecondFactor(enabled bool) Option {
+	return func(b *authBuilder) error {
+		b.cfg.LinkSecondFactor = enabled
+		return nil
+	}
+}
+
 // WithEnrolOnLogin sets Config.EnrolOnLogin: whether an account that must
 // present a second factor and has none enrols one at login, through the
 // tempToken of its 2FA_SETUP_REQUIRED answer, and gets its session when it

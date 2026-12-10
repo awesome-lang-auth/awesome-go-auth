@@ -290,6 +290,17 @@ type Config struct {
 	// token only, and an account under a mandatory policy is enrolled out of
 	// band. WithEnrolOnLogin sets it.
 	EnrolOnLogin bool
+	// LinkSecondFactor asks for a second factor on the conflict path of POST
+	// <prefix>/link-verify, before the provider identity is linked, when the
+	// account has a second contact: an enrolled authenticator, or a phone number
+	// with SMS configured. The emailed token proves the mailbox; the second
+	// contact proves the account holder. Magic-link is never offered there, since
+	// it is the mailbox again. An account with no second contact links as
+	// before, and so does an unverified one (its contacts were set by an
+	// unproven party, and linking claims it: link_claim.go). Off by default: the
+	// reference has no such step. This port's own, registered as
+	// link-verify-second-contact in compatibility.go.
+	LinkSecondFactor bool
 	// EnrolmentTokenTTL is how long the enrolment token of a
 	// 2FA_SETUP_REQUIRED answer lives under EnrolOnLogin: the window in which
 	// POST <prefix>/2fa/setup and POST <prefix>/2fa/verify-setup complete the

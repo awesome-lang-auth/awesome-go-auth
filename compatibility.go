@@ -635,6 +635,24 @@ func CompatibilityNotes() APICompatibilityNotes {
 					"Both answers are bodies a client already handles on `POST /login`.",
 			},
 			{
+				ID:      "link-verify-second-contact",
+				Title:   "`link-verify` can ask for the account's second contact before linking",
+				Surface: "`POST <prefix>/link-verify` on the account-conflict path, under `Config.LinkSecondFactor`",
+				Behaviour: "Off by default. When on, a verified account with a second contact (an enrolled " +
+					"TOTP, or a phone number with SMS configured) is not linked on the emailed token alone: " +
+					"the route answers `403 {\"code\":\"LINK_SECOND_FACTOR_REQUIRED\",\"requiresLinkSecondFactor\":true," +
+					"\"available2faMethods\":[…],\"codeSent\":…}` and writes nothing. `{\"method\":\"sms\"}` sends " +
+					"the code; `{\"method\",\"code\"}` with a matching code writes the link and, with " +
+					"`loginAfterLinking`, opens the session. A wrong code answers `401 LINK_SECOND_FACTOR_INVALID` " +
+					"and burns the token. Magic-link is never offered.",
+				Reference: "Links on the emailed token alone; it has no second step on this route.",
+				Citations: []string{"auth.router.ts:1586-1588"},
+				Why: "The emailed token proves the mailbox; the second contact proves the account holder, " +
+					"so a mailbox (or a provider account) taken over alone cannot bind a new sign-in " +
+					"identity to the account. An unverified account is claimed instead (its contacts " +
+					"were set by an unproven party).",
+			},
+			{
 				ID:      "link-claims-an-unverified-account",
 				Title:   "Linking on a proof of the address claims an account whose address was unverified",
 				Surface: "`POST <prefix>/link-verify` on the account-conflict path, and the OAuth callback under `OnEmailMatch: \"link\"`",

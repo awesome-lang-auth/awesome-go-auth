@@ -227,6 +227,10 @@ func (a *Adapter) linkRequest(w http.ResponseWriter, r *http.Request) {
 type linkVerifyBody struct {
 	Token             string `json:"token"`
 	LoginAfterLinking bool   `json:"loginAfterLinking"`
+	// Method and Code answer a 403 LINK_SECOND_FACTOR_REQUIRED
+	// (auth.Config.LinkSecondFactor).
+	Method string `json:"method"`
+	Code   string `json:"code"`
 }
 
 func (a *Adapter) linkVerify(w http.ResponseWriter, r *http.Request) {
@@ -235,11 +239,17 @@ func (a *Adapter) linkVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.auth.LinkVerify(r.Context(), auth.LinkVerifyInput{
-		Token:             req.Token,
-		LoginAfterLinking: req.LoginAfterLinking,
+		Token:              req.Token,
+		LoginAfterLinking:  req.LoginAfterLinking,
+		SecondFactorMethod: req.Method,
+		SecondFactorCode:   req.Code,
 	})
 	if err != nil {
 		auth.WriteHTTPError(w, auth.OAuthHTTPError(err))
+		return
+	}
+	if result.SecondFactor != nil {
+		auth.WriteLinkSecondFactor(w, *result.SecondFactor)
 		return
 	}
 	if result.Challenge != nil {

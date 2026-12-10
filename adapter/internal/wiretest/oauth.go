@@ -34,6 +34,7 @@ func RunOAuthLinking(t *testing.T, mount Mounter) {
 	t.Run("LinkedAccountsDelete", func(t *testing.T) { testLinkedAccountsDelete(t, mount) })
 	t.Run("LinkRequest", func(t *testing.T) { testLinkRequest(t, mount) })
 	t.Run("LinkVerify", func(t *testing.T) { testLinkVerify(t, mount) })
+	t.Run("LinkSecondFactor", func(t *testing.T) { testLinkSecondFactor(t, mount) })
 }
 
 // ── fixture ──────────────────────────────────────────────────────────────────
@@ -194,6 +195,8 @@ type fixtureOptions struct {
 	noSenders bool
 	// enrolOnLogin turns on auth.WithEnrolOnLogin.
 	enrolOnLogin bool
+	// linkSecondFactor turns on auth.WithLinkSecondFactor.
+	linkSecondFactor bool
 }
 
 const fixtureSiteURL = "https://app.example.com"
@@ -253,6 +256,9 @@ func newOAuthFixture(t *testing.T, mount Mounter, opts fixtureOptions) *oauthFix
 	}
 	if opts.enrolOnLogin {
 		options = append(options, auth.WithEnrolOnLogin(true))
+	}
+	if opts.linkSecondFactor {
+		options = append(options, auth.WithLinkSecondFactor(true))
 	}
 	if opts.noSenders {
 		fixture.Env = NewEnvWithoutDelivery(t, mount, auth.DefaultHTTPConfig(), options...)
@@ -1885,4 +1891,91 @@ func decodeTokenType(t *testing.T, token string) string {
 		t.Fatalf("parse JWT payload: %v", err)
 	}
 	return claims.Typ
+}
+
+// ── Config.LinkSecondFactor on POST /link-verify ─────────────────────────────
+
+// On the conflict path, an account with a second contact proves it before the
+// provider identity is linked: 403 LINK_SECOND_FACTOR_REQUIRED with the
+// methods, the SMS sent on {"method":"sms"}, and the link (and the session)
+// only once {"method","code"} matches.
+func testLinkSecondFactor(t *testing.T, mount Mounter) {
+	ctx := context.Background()
+	conflictToken := func(t *testing.T, f *oauthFixture) string {
+		t.Helper()
+		location := f.begin(t, "", map[string]string{"Origin": fixtureSiteURL})
+		rec := f.callback(t, "c", location.Query().Get("state"))
+		AssertStatus(t, rec, http.StatusFound)
+		conflictURL, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatalf("parse the conflict redirect: %v", err)
+		}
+		query := conflictURL.Query()
+		req := csrfPair(f.Request(http.MethodPost, "/link-request", map[string]any{
+			"email": query.Get("email"), "provider": query.Get("provider"),
+		}))
+		AssertStatus(t, f.Do(req), http.StatusOK)
+		return f.lastDelivery(t).Token
+	}
+	newFixture := func(t *testing.T) (*oauthFixture, auth.AuthTokens) {
+		t.Helper()
+		f := newOAuthFixture(t, mount, fixtureOptions{allowed: []string{fixtureSiteURL}, provisioning: conflictPolicy(), linkSecondFactor: true})
+		holder, holderTokens := f.Seed("oauth@example.com")
+		if _, err := f.users.UpdatePhoneNumber(ctx, holder.ID, "t1", "+390000000001"); err != nil {
+			t.Fatal(err)
+		}
+		return f, holderTokens
+	}
+
+	t.Run("asks, sends the SMS, then links and signs in", func(t *testing.T) {
+		f, holderTokens := newFixture(t)
+		token := conflictToken(t, f)
+
+		rec := f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": token, "loginAfterLinking": true}))
+		AssertStatus(t, rec, http.StatusForbidden)
+		body := Body(t, rec)
+		AssertKeys(t, body, "error", "code", "requiresLinkSecondFactor", "available2faMethods", "codeSent")
+		if body["code"] != auth.CodeLinkSecondFactorRequired {
+			t.Fatalf("code = %v, want %s", body["code"], auth.CodeLinkSecondFactorRequired)
+		}
+		if methods, _ := body["available2faMethods"].([]any); len(methods) != 1 || methods[0] != auth.TwoFactorMethodSMS {
+			t.Fatalf("available2faMethods = %v, want [sms]", body["available2faMethods"])
+		}
+		AssertNoCookie(t, rec, hostAccess)
+		if entries := f.linkedAccountEntries(t, holderTokens.AccessToken); len(entries) != 0 {
+			t.Fatalf("linked before the second factor: %v", entries)
+		}
+
+		rec = f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": token, "method": "sms"}))
+		AssertStatus(t, rec, http.StatusForbidden)
+		if Body(t, rec)["codeSent"] != true {
+			t.Fatal("codeSent is not true after {method: sms}")
+		}
+		if len(f.Delivered.SMSCodes) != 1 {
+			t.Fatalf("sms deliveries = %d, want 1", len(f.Delivered.SMSCodes))
+		}
+
+		rec = f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{
+			"token": token, "method": "sms", "code": f.Delivered.SMSCodes[0].Code, "loginAfterLinking": true,
+		}))
+		AssertStatus(t, rec, http.StatusOK)
+		AssertCookieAttrs(t, Cookie(t, rec, hostAccess), accessCookieSpec())
+		if entries := f.linkedAccountEntries(t, holderTokens.AccessToken); len(entries) != 1 {
+			t.Fatalf("linkedAccounts = %v, want one", entries)
+		}
+	})
+
+	t.Run("a wrong code burns the token", func(t *testing.T) {
+		f, _ := newFixture(t)
+		token := conflictToken(t, f)
+		AssertStatus(t, f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": token, "method": "sms"})), http.StatusForbidden)
+		wrong := "000000"
+		if f.Delivered.SMSCodes[0].Code == wrong {
+			wrong = "111111"
+		}
+		rec := f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": token, "method": "sms", "code": wrong}))
+		AssertError(t, rec, http.StatusUnauthorized, "Invalid second factor code", auth.CodeLinkSecondFactorInvalid)
+		rec = f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": token, "method": "sms", "code": f.Delivered.SMSCodes[0].Code}))
+		AssertError(t, rec, http.StatusBadRequest, "Invalid account-link token", auth.CodeInvalidLinkToken)
+	})
 }

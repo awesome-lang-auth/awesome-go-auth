@@ -30,6 +30,18 @@ API changes are additions only.
   `LinkBase`, filled by `LinkRequest`.
 - **`OAuthCompleteResult.Challenge`, `LinkVerifyResult.Challenge` and
   `HTTPConfig.TwoFactorLink`.**
+- **`Config.LinkSecondFactor` / `WithLinkSecondFactor` (off by default).** On
+  the account-conflict path of `POST <prefix>/link-verify`, a verified account
+  with a second contact (enrolled TOTP, or a phone number with SMS configured)
+  proves it before the provider identity is linked: `403
+  LINK_SECOND_FACTOR_REQUIRED` with `available2faMethods` and `codeSent`, the
+  SMS sent on `{"method":"sms"}`, the link written (and the session opened
+  under `loginAfterLinking`) on `{"method","code"}`; a wrong code answers `401
+  LINK_SECOND_FACTOR_INVALID` and burns the token. Magic-link is never offered,
+  an account without a second contact links as before, and an unverified one is
+  claimed instead. New: `LinkVerifyInput.SecondFactorMethod` /
+  `SecondFactorCode`, `LinkVerifyResult.SecondFactor`, `LinkSecondFactor`,
+  `WriteLinkSecondFactor`, the two codes and `HTTPErrLinkSecondFactorInvalid`.
 
 ### Fixed
 - **An OAuth login that needs a second factor no longer completes without one**
