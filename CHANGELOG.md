@@ -37,8 +37,9 @@ API changes are additions only.
   enrolled TOTP, per-user `Require2FA`, `Config.Require2FA` — and answers a
   gated account with a `302` to `<siteURL><prefix>/2fa?tempToken=…&methods=…`
   and no session, as the reference's `handleOAuthLogin` does
-  (`auth.router.ts:1987`). `HandleCallbackWithPolicy` called directly is
-  unchanged.
+  (`auth.router.ts:1987`). The redirect always carries the step-up token,
+  never the `EnrolOnLogin` enrolment token, which would open a session from a
+  URL. `HandleCallbackWithPolicy` called directly is unchanged.
 - **`link-verify` with `loginAfterLinking` asks for the second factor.** An
   account that needs one gets `POST /login`'s challenge body and no session; the
   emailed token proves only the mailbox. The reference shares the gap.

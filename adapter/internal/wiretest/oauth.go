@@ -192,6 +192,8 @@ type fixtureOptions struct {
 	// noSenders builds the Env without the credential senders, so no
 	// magic-link or SMS factor is on offer.
 	noSenders bool
+	// enrolOnLogin turns on auth.WithEnrolOnLogin.
+	enrolOnLogin bool
 }
 
 const fixtureSiteURL = "https://app.example.com"
@@ -248,6 +250,9 @@ func newOAuthFixture(t *testing.T, mount Mounter, opts fixtureOptions) *oauthFix
 	options := []auth.Option{auth.WithUserStore(fixture.users), auth.WithOAuth(wiring)}
 	if opts.require2FA {
 		options = append(options, auth.WithRequire2FA(true))
+	}
+	if opts.enrolOnLogin {
+		options = append(options, auth.WithEnrolOnLogin(true))
 	}
 	if opts.noSenders {
 		fixture.Env = NewEnvWithoutDelivery(t, mount, auth.DefaultHTTPConfig(), options...)
@@ -530,6 +535,31 @@ func testOAuthCallback(t *testing.T, mount Mounter) {
 	// The deployment-wide policy applies too: an account with no factor at all,
 	// on a deployment that can deliver none, is sent to the page with the
 	// setup-required code, not signed in.
+	// Under EnrolOnLogin, POST /login answers such an account with the
+	// enrolment token, which alone completes the enrolment and opens a session.
+	// The callback answers in a URL — history, Referer, access logs — so that
+	// token never goes there: the redirect carries the step-up token, which
+	// completes nothing for an account with no factor.
+	t.Run("under EnrolOnLogin the 2FA redirect never carries the enrolment token", func(t *testing.T) {
+		f := newOAuthFixture(t, mount, fixtureOptions{allowed: []string{fixtureSiteURL}, require2FA: true, noSenders: true, enrolOnLogin: true})
+		location := f.begin(t, "", map[string]string{"Origin": fixtureSiteURL})
+
+		rec := f.callback(t, "c", location.Query().Get("state"))
+		AssertStatus(t, rec, http.StatusFound)
+		AssertNoCookie(t, rec, hostAccess)
+		target, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatalf("parse Location: %v", err)
+		}
+		temp := target.Query().Get("tempToken")
+		if temp == "" || target.Query().Get("code") != auth.CodeTwoFactorSetupRequired {
+			t.Fatalf("Location = %q, want the setup-required 2FA page", rec.Header().Get("Location"))
+		}
+		if typ := decodeTokenType(t, temp); typ != "temp" {
+			t.Fatalf("the redirect carries a token of type %q, want the step-up token (temp)", typ)
+		}
+	})
+
 	t.Run("under Require2FA an account with no factor gets no session", func(t *testing.T) {
 		f := newOAuthFixture(t, mount, fixtureOptions{allowed: []string{fixtureSiteURL}, require2FA: true, noSenders: true})
 		location := f.begin(t, "", map[string]string{"Origin": fixtureSiteURL})
@@ -1834,4 +1864,25 @@ func testLinkVerify(t *testing.T, mount Mounter) {
 		rec := f.Do(f.Request(http.MethodPost, "/link-verify", map[string]any{"token": "anything"}))
 		AssertError(t, rec, http.StatusNotImplemented, "Feature not supported by the configured stores", auth.CodeNotImplemented)
 	})
+}
+
+// decodeTokenType reads the typ claim of a JWT without verifying it: the test
+// only asks which kind of token reached a URL.
+func decodeTokenType(t *testing.T, token string) string {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("not a JWT: %q", token)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode JWT payload: %v", err)
+	}
+	var claims struct {
+		Typ string `json:"typ"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatalf("parse JWT payload: %v", err)
+	}
+	return claims.Typ
 }

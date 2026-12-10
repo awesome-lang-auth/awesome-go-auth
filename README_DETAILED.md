@@ -1838,7 +1838,10 @@ set, and the adapters redirect to
 `<siteURL><prefix>/2fa?tempToken=<t>&methods=<m1,m2>` (under `/ui` when the UI
 is served), plus `&code=2FA_SETUP_REQUIRED` when the account must enrol a
 factor first. The page presents the step-up token to `/2fa/verify` (or the SMS
-and magic-link step-up routes) as after a password login. This is the
+and magic-link step-up routes) as after a password login. The token in the URL
+is always the step-up token: under `EnrolOnLogin` an account that must enrol is
+not handed the enrolment token here (it would open a session from a URL kept in
+history and logs) and enrols through a password login. This is the
 reference's `handleOAuthLogin` (`auth.router.ts:1987`), with two differences:
 the page is built on the state's bare origin and the mount prefix, as the
 conflict page is, rather than on the redirect with its return path plus a

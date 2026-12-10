@@ -707,7 +707,7 @@ func (a *Auth) OAuthComplete(ctx context.Context, in OAuthCompleteInput) (OAuthC
 	// counterpart for; the reference asks only of the account's own TOTP and
 	// require2FA.
 	if a.service.requiresTwoFactor(user) {
-		challenge, err := a.service.twoFactorChallenge(ctx, user)
+		challenge, err := a.service.redirectTwoFactorChallenge(ctx, user)
 		if err != nil {
 			return OAuthCompleteResult{RedirectTo: redirectTo, ConflictOrigin: conflictOrigin}, err
 		}
@@ -850,6 +850,22 @@ func (c HTTPConfig) AccountConflictLink(siteURL, provider, email string) string 
 	return c.UILink(siteURL, path)
 }
 
+// redirectTwoFactorChallenge is twoFactorChallenge for an answer that travels
+// in a URL. It never mints the enrolment token: under Config.EnrolOnLogin that
+// token alone completes the enrolment and opens a session (enrolment.go), and a
+// URL is kept in history, sent as Referer and written to access logs. An
+// account that must enrol first gets the step-up token instead, typed temp,
+// which completes nothing for an account with no factor, and SetupRequired:
+// it enrols through a password login, whose answer is a body.
+func (s *Service) redirectTwoFactorChallenge(ctx context.Context, user User) (*TwoFactorChallenge, error) {
+	methods := s.availableTwoFactorMethods(user)
+	token, err := s.IssueTempToken(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	return &TwoFactorChallenge{TempToken: token, Methods: methods, SetupRequired: len(methods) == 0}, nil
+}
+
 // TwoFactorLink is the Location the callback answers a 2FA-gated account with:
 // the reference's `${redirectTo}/auth/2fa?tempToken=…&methods=…`
 // (auth.router.ts:1997-1999 at 1.12.0), built the way AccountConflictLink is —
@@ -864,7 +880,8 @@ func (c HTTPConfig) AccountConflictLink(siteURL, provider, email string) string 
 // comma-joined available2faMethods. A challenge whose account must enrol a
 // factor first (SetupRequired) carries no methods and adds
 // code=2FA_SETUP_REQUIRED, the code POST /login's setup body carries — a
-// branch the reference's OAuth redirect does not have.
+// branch the reference's OAuth redirect does not have. The token is always
+// the step-up token, never the enrolment token (redirectTwoFactorChallenge).
 func (c HTTPConfig) TwoFactorLink(siteURL string, challenge TwoFactorChallenge) string {
 	path := "/2fa?tempToken=" + escapeURIComponent(challenge.TempToken) +
 		"&methods=" + escapeURIComponent(strings.Join(challenge.Methods, ","))
