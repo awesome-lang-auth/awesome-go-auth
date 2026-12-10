@@ -619,6 +619,66 @@ func CompatibilityNotes() APICompatibilityNotes {
 					"store implements the capability sees the reference's list.",
 			},
 			{
+				ID:      "link-verify-asks-for-the-second-factor",
+				Title:   "`link-verify` with `loginAfterLinking` asks for the second factor",
+				Surface: "`POST <prefix>/link-verify` with `loginAfterLinking: true`",
+				Behaviour: "Links the account and then, when the account needs a second factor " +
+					"(an enrolled TOTP, the per-user `require2FA`, or `Config.Require2FA`), answers " +
+					"`POST /login`'s challenge — `200 {\"requiresTwoFactor\":true,\"tempToken\":…,\"available2faMethods\":[…]}`, " +
+					"or the `403` `2FA_SETUP_REQUIRED` body — and opens no session. An account " +
+					"with no second factor gets the session as before.",
+				Reference: "Calls `issueTokens` for every account once the link is written, so " +
+					"the emailed token alone opens a session on an account with TOTP enabled.",
+				Citations: []string{"auth.router.ts:1586-1588"},
+				Why: "The emailed token proves the mailbox, which is one factor; an account that " +
+					"enrolled a second one is signed in through this route without it otherwise. " +
+					"Both answers are bodies a client already handles on `POST /login`.",
+			},
+			{
+				ID:      "link-claims-an-unverified-account",
+				Title:   "Linking on a proof of the address claims an account whose address was unverified",
+				Surface: "`POST <prefix>/link-verify` on the account-conflict path, and the OAuth callback under `OnEmailMatch: \"link\"`",
+				Behaviour: "When the account the link binds to has never had its address verified, " +
+					"its password hash, reset token, enrolled TOTP, pending email change and every " +
+					"session are removed before the link is written, and the address is marked " +
+					"verified. A claim that cannot complete writes nothing and the token stays " +
+					"valid. Verified accounts and the authenticated `/link-request` path are " +
+					"unchanged.",
+				Reference: "Writes the link and leaves the account as it was, so a password set by " +
+					"whoever registered the address first keeps working on an account its owner " +
+					"has just proven.",
+				Citations: []string{"auth.router.ts:1579-1585"},
+				Why: "Pre-registration: somebody registers the owner's address first; the owner " +
+					"later signs in with a provider, proves the mailbox through the emailed token, " +
+					"and receives an account the other party can still sign into, or take back " +
+					"through a pending email change confirmed from their own mailbox. The removal " +
+					"touches only what an unproven holder could have set up, on an account the " +
+					"link has just proven.",
+				Notes: []DeviationNote{{
+					Label: "Limits",
+					Text: "A phone number is not removed (no store interface writes one). Under " +
+						"`EmailVerificationModeNone` a self-registered address counts as verified, " +
+						"so the claim never runs there; run `strict` beside provider sign-in.",
+				}},
+			},
+			{
+				ID:      "oauth-2fa-redirect-is-built-on-the-conflict-origin",
+				Title:   "The OAuth callback's 2FA redirect is built on the state's origin and the mount prefix",
+				Surface: "`GET <prefix>/oauth/{provider}/callback`, for an account that needs a second factor",
+				Behaviour: "Redirects to `<siteURL><prefix>/2fa?tempToken=…&methods=…` " +
+					"(`<prefix>/ui/2fa` under `UIEnabled`), with `siteURL` the state's bare origin " +
+					"or the default site URL — the base `/account-conflict` is built on — plus " +
+					"`&code=2FA_SETUP_REQUIRED` when the account must enrol a factor first. The " +
+					"decision is `POST /login`'s, `Config.Require2FA` included.",
+				Reference: "Redirects to `${redirectTo}/auth/2fa?…`, where `redirectTo` is the " +
+					"success redirect with the state's return path already appended and `/auth` " +
+					"is a literal, and asks only of the account's TOTP and `require2FA`.",
+				Citations: []string{"auth.router.ts:1298-1312"},
+				Why: "Appending the page to the return path sends the browser to a path that " +
+					"exists nowhere (`/dashboard/auth/2fa`), and the literal `/auth` ignores the " +
+					"mount prefix. The query the page reads is the reference's.",
+			},
+			{
 				ID:      "config-require2fa-is-a-system-policy-term",
 				Title:   "`Config.Require2FA` is a deployment-level 2FA policy the reference has no equivalent of",
 				Surface: "`POST <prefix>/2fa/disable` and `POST <prefix>/login`",
