@@ -88,7 +88,7 @@ func main() {
 - User metadata store and service helpers.
 - Multi-tenant in-memory RBAC (`MemoryRolesPermissionsStore`) with roles and permissions.
 - In-memory tenant store (`MemoryTenantStore`) with user↔tenant membership.
-- Custom token claims via `Config.BuildTokenClaims`, written by hand or built from configuration with `StaticClaims`, `UserFieldClaims`, `ChainClaims` and the synchronous `ClaimsWebhook`; reflected under `customClaims` on `GET /me`. The hook may override the reference's six base claims (`sub`, `email`, `role`, `loginProvider`, `isEmailVerified`, `isTotpEnabled`); the session claims `sid`, `tid`, `jti`, `typ`, `iss`, `iat` and `exp` are reserved. It runs at mint time and on `/me`, never in the adapters' middleware ([Custom Claims](README_DETAILED.md#custom-claims)).
+- Custom token claims via `Config.BuildTokenClaims`, written by hand or built from configuration with `StaticClaims`, `UserFieldClaims`, `ChainClaims` and the synchronous `ClaimsWebhook`; reflected under `customClaims` on `GET /me`. The hook may override the reference's six base claims (`sub`, `email`, `role`, `loginProvider`, `isEmailVerified`, `isTotpEnabled`); the session claims `sid`, `tid`, `jti`, `typ`, `iss`, `iat` and `exp` and the authentication context `amr`, `auth_time` and `mfa_at` are reserved, in any letter case. It runs at mint time and on `/me`, never in the adapters' middleware ([Custom Claims](README_DETAILED.md#custom-claims)).
 - API key service and HTTP middleware (`APIKeyService`, `APIKeyMiddleware`).
 - Machine access to the admin API for back-office services, on a credential the host verifies (`AdminOptions.MachineAccess`), ahead of the session policy and audited per call as `identity.admin.machine.access` ([Admin API machine access](README_DETAILED.md#admin-api-machine-access--adminoptionsmachineaccess)).
 - In-process event bus (`EventBus`) for event-driven integrations.
@@ -106,24 +106,36 @@ func main() {
   `auth.HTTPConfig` (mount prefix, cookie policy, CSRF) and written through the
   shared helpers in `wire.go`.
 
-## Authentication context (`amr`, `auth_time`)
+## Authentication context (`amr`, `auth_time`, `mfa_at`) and the session step-up
 
 Every access token carries `amr` (RFC 8176: the methods that opened its
 session, in order) and `auth_time` (when the session opened; a refresh does
 not move it). A password login gives `["pwd"]`, a password then TOTP
 `["pwd","otp"]`; see the deviation `access-token-carries-amr-and-auth-time`
-below for every path. The verifier exposes both on the principal:
+below for every path. A session that presented a second factor also carries
+`mfa_at`, when it last did. The verifier exposes all three on the principal:
 
 ```go
 user, err := a.VerifyAccess(ctx, accessToken) // or auth.UserFromContext in a handler
-if err != nil || !user.HasSecondFactor() || time.Since(user.AuthTime) > 10*time.Minute {
-	// ask the user to sign in again with the second factor
+if err != nil || user.MFAAt.IsZero() || time.Since(user.MFAAt) > 5*time.Minute {
+	// ask for a fresh second factor: POST <prefix>/2fa/step-up
 }
 ```
 
+`POST <prefix>/2fa/step-up` re-proves a second factor on the current session,
+with no new login: `{"method":"totp","code":"123456"}`, or `{"method":"sms"}`
+to have a code texted and then `{"method":"sms","code":"123456"}`. The user
+picks among the factors `GET <prefix>/2fa/step-up/methods` lists
+(`available2faMethods`). It moves `mfa_at` to now and answers a fresh access
+token alone (cookie, or `accessToken` under bearer). A session accepts only the
+TOTP secret and phone number the account held when it opened, so a stolen
+access token cannot enrol its own factor and step up with it
+(`403 REAUTHENTICATION_REQUIRED`), and the fifth wrong code revokes the
+session. See [Session step-up](README_DETAILED.md#session-step-up--post-prefix2fastep-up)
+and the deviation `session-step-up-and-mfa-at`.
+
 A session opened by `IssueTokensForUser` or the IdP code exchange carries no
-`amr`, so such a check refuses it. There is no step-up route: a fresh second
-factor means a fresh sign-in.
+`amr` and never steps up, so such a check refuses it.
 
 ## HTTP wire conventions
 
@@ -689,6 +701,48 @@ revision the whole contract was extracted from.
   `isTotpEnabled` records enrolment, not a factor used, and `iat` moves at every
   refresh.
 
+### A session re-proves a second factor without a new login (`POST /2fa/step-up`, `mfa_at`)
+
+`session-step-up-and-mfa-at`
+
+- **Surface**: `POST <prefix>/2fa/step-up`, `GET <prefix>/2fa/step-up/methods`,
+  the `mfa_at` claim of every access token, `User.MFAAt`.
+- **This port**: A session records when it last presented a second factor: at
+  the login, when a second factor completed the challenge, and at
+  `POST <prefix>/2fa/step-up` since. Every access token of the session, refresh
+  after refresh, carries it as `mfa_at`; a session that never presented one has
+  none. The step-up takes `{"method":"totp","code"}` (or `{"totpCode"}`),
+  `{"method":"sms"}` to text a code and `{"method":"sms","code"}` to verify it;
+  it moves `mfa_at` to now, adds the factor to `amr` and answers a fresh access
+  token alone (the access cookie, or `accessToken` under bearer), leaving the
+  refresh token and the session as they were. `GET <prefix>/2fa/step-up/methods`
+  lists the factors the session can use as `available2faMethods`. A session
+  accepts only the TOTP secret and the phone number the account held when it
+  opened (a fingerprint keyed with `Config.Secret`), never its own first factor:
+  anything else is `403 REAUTHENTICATION_REQUIRED` before any code is checked or
+  sent. Codes are counted per session before they are checked, and the wrong
+  code that reaches `StepUpFailureLimit` (5) revokes it (`401 SESSION_REVOKED`).
+  Without SMS configured, SMS answers `500 SMS_NOT_CONFIGURED`; without a
+  `SessionAuthenticationStore`, both routes answer `501`. `mfa_at` is reserved
+  like `amr`.
+- **The reference**: Has no step-up of an existing session: re-proving a factor
+  means a new login, which opens a new session, and the access token says
+  nothing about a second factor (`auth.router.ts:378-384`,
+  `auth.router.ts:433`).
+- **Why**: A sensitive action (an administrator console's, say) wants a second
+  factor presented a moment ago, and `auth_time` is the opening of a session
+  that may be hours old. Asking for a full sign-in each time throws the session
+  away; the step-up asks for a code on the spot. The binding is what keeps a
+  stolen access token from enrolling an authenticator or setting a phone number
+  of its own through the routes that accept a bare access token and stepping up
+  with it.
+- **Limits**: The binding is per session. `/2fa/setup`, `/add-phone` and the SMS
+  login accept what they accepted before, so whoever holds a stolen token and
+  can complete a fresh sign-in gets a session bound to the factor they set; a
+  policy that relies on `mfa_at` should also refuse those routes to sessions
+  without a recent second factor. This library has no verified-phone flag: the
+  bound number is the one on the account when the session opened.
+
 ### `link-verify` can ask for the account's second contact before linking
 
 `link-verify-second-contact`
@@ -933,24 +987,25 @@ revision the whole contract was extracted from.
 
 `resource-server-gates-all-credential-routes`
 
-- **Surface**: `HTTPConfig.ResourceServer`: the nineteen routes of
+- **Surface**: `HTTPConfig.ResourceServer`: the twenty-one routes of
   `ResourceServerGatedRoutes`.
-- **This port**: Registers none of the nineteen routes that mint, deliver or
+- **This port**: Registers none of the twenty-one routes that mint, deliver or
   consume a credential, so each answers `404` — `/register`, `/login`,
   `/refresh`, `/logout`, `/forgot-password`, `/reset-password`,
   `/change-password`, `/send-verification-email`, `/verify-email`,
   `/change-email/request`, `/change-email/confirm`, `/magic-link/send`,
   `/magic-link/verify`, `/sms/send`, `/sms/verify`, `/2fa/setup`,
-  `/2fa/verify-setup`, `/2fa/verify` and `/2fa/disable`. `GenerateOpenAPISpec`
-  drops the same nineteen under `OpenAPIInfo.ResourceServer`, so the published
-  spec and the mount agree. What stays is `/me`, the session routes, `/profile`,
-  `/add-phone`, `/account` and the OAuth and linking group — and those still
-  need a local user store: `/me` reads it through `Service.Me`, `/profile`,
-  `/add-phone` and `/account` write it, and the OAuth callback provisions a user
-  and mints a local session. The flag is about credentials, not about store
-  independence. The deployment with no user store is the one that mounts
-  `ResourceServerMiddleware` on its own routes, whose bearer and cookie paths
-  both build the principal from verified claims and read no store at all.
+  `/2fa/verify-setup`, `/2fa/verify`, `/2fa/disable`, `/2fa/step-up` and
+  `/2fa/step-up/methods`. `GenerateOpenAPISpec` drops the same twenty-one under
+  `OpenAPIInfo.ResourceServer`, so the published spec and the mount agree. What
+  stays is `/me`, the session routes, `/profile`, `/add-phone`, `/account` and
+  the OAuth and linking group — and those still need a local user store: `/me`
+  reads it through `Service.Me`, `/profile`, `/add-phone` and `/account` write
+  it, and the OAuth callback provisions a user and mints a local session. The
+  flag is about credentials, not about store independence. The deployment with
+  no user store is the one that mounts `ResourceServerMiddleware` on its own
+  routes, whose bearer and cookie paths both build the principal from verified
+  claims and read no store at all.
 - **The reference**: Guards six registrations on `isResourceServer` — `/login`,
   `/logout`, `/refresh`, `/register`, `/forgot-password` and `/reset-password` —
   and leaves the other thirteen mounted. Those thirteen reach handlers that read
@@ -965,7 +1020,7 @@ revision the whole contract was extracted from.
   an SMS code cannot be stored and a TOTP secret cannot be enrolled without the
   store the mode has removed. Leaving them mounted turns a configuration mistake
   into a runtime failure on a credential route, which is the worst place to
-  discover it. Gating all nineteen makes the mode mean one thing, and makes it
+  discover it. Gating all twenty-one makes the mode mean one thing, and makes it
   checkable: the same list drives the mount, the OpenAPI spec and the
   conformance suite. It is drawn at the credential and not at the store
   deliberately: gating every store-reading route would unmount `/me` and the

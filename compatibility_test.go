@@ -85,6 +85,7 @@ var wantDeviationIDs = []string{
 	"link-verify-asks-for-the-second-factor",
 	"link-verify-second-contact",
 	"access-token-carries-amr-and-auth-time",
+	"session-step-up-and-mfa-at",
 	"oauth-2fa-redirect-is-built-on-the-conflict-origin",
 	"oauth-provisioning-is-a-policy-not-a-function",
 	"one-time-tokens-are-base64url",
@@ -189,7 +190,11 @@ var wantClaims = map[string][]string{
 	"link-verify-asks-for-the-second-factor":       {"loginAfterLinking", "requiresTwoFactor", "2FA_SETUP_REQUIRED", "issueTokens"},
 	"access-token-carries-amr-and-auth-time":       {"amr", "auth_time", "IssueTokensForUser", "User.AuthMethods"},
 	"link-verify-second-contact":                   {"Config.LinkSecondFactor", "LINK_SECOND_FACTOR_REQUIRED", "LINK_SECOND_FACTOR_INVALID", "burns"},
-	"link-claims-an-unverified-account":            {"password", "session", "verified", "EmailVerificationModeNone"},
+	"session-step-up-and-mfa-at": {
+		"mfa_at", "POST <prefix>/2fa/step-up", "available2faMethods", "REAUTHENTICATION_REQUIRED",
+		"StepUpFailureLimit", "SESSION_REVOKED", "SMS_NOT_CONFIGURED", "501", "Config.Secret",
+	},
+	"link-claims-an-unverified-account": {"password", "session", "verified", "EmailVerificationModeNone"},
 	"oauth-2fa-redirect-is-built-on-the-conflict-origin": {
 		"tempToken", "methods", "2FA_SETUP_REQUIRED", "redirectTo", "Config.Require2FA",
 	},
