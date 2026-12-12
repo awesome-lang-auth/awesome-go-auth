@@ -932,9 +932,14 @@ every auth route (`HTTPConfig.RateLimiter`, then CSRF in cookie mode).
 A verification moves `mfa_at` to now, adds the factor to `amr` (`["pwd"]`
 becomes `["pwd","otp"]`), and re-mints the access token alone: the refresh
 token, its cookie, the session id and `auth_time` are untouched, and the next
-refresh carries the new `mfa_at`. The SMS code is the account's SMS code
-(`SMSCodeTTL`, the `SendSMSCode` sender), so one sent by `/sms/send` replaces it
-and the other way round.
+refresh carries the new `mfa_at`. The SMS code goes through the `SendSMSCode`
+sender with the `SMSCodeTTL` expiry and sits in the account's SMS-code slot, so
+one sent by `/sms/send` replaces it and the other way round; but it is stored
+under a hash scoped to the session that asked for it. Only that session's
+step-up accepts it: a code `/sms/send` texted never steps up (otherwise a
+stolen token could point the phone at its own number, have `/sms/send` text the
+code there, point the phone back and step up), and a step-up code never opens a
+session on `/sms/verify`.
 
 **What a session can step up with.** The user picks among the factors active on
 the account, and a factor counts only when:
@@ -1620,7 +1625,8 @@ The endpoint answers `2xx` with
 ```
 
 and the `claims` object is merged like any builder's result: it may override the six
-base claims and cannot set the reserved session claims, so a compromised endpoint
+base claims and cannot set the reserved claims (the session claims and `amr`,
+`auth_time`, `mfa_at`, in any letter case), so a compromised endpoint
 cannot retype a token or rebind a session. **Anything else fails the mint** — the
 route answers the generic `500` any failing builder does, and `/me` logs and omits
 `customClaims`: a non-`2xx`, a transport error, the timeout (the caller's context

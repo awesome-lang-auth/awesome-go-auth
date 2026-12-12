@@ -1305,21 +1305,21 @@ func (s *Service) SendSMSCode(ctx context.Context, in SMSCodeSendInput) (string,
 	if err != nil || user.PhoneNumber == "" {
 		return "", nil
 	}
-	return s.sendSMSCodeTo(ctx, ss, user)
+	return s.sendSMSCodeTo(ctx, ss, user, "")
 }
 
 // sendSMSCodeTo is SendSMSCode for a user already resolved: it mints the code,
-// stores its hash with the SMSCodeTTL expiry and delivers it to
-// user.PhoneNumber through Config.SendSMSCode, which the caller has checked is
-// set. POST <prefix>/2fa/step-up sends through it to the number it has just
-// checked against the session's binding.
-func (s *Service) sendSMSCodeTo(ctx context.Context, ss SMSStore, user User) (string, error) {
+// stores its hash (smsCodeHash under scope) with the SMSCodeTTL expiry and
+// delivers it to user.PhoneNumber through Config.SendSMSCode, which the caller
+// has checked is set. POST <prefix>/2fa/step-up sends through it, scoped to the
+// session, to the number it has just checked against the session's binding.
+func (s *Service) sendSMSCodeTo(ctx context.Context, ss SMSStore, user User, scope string) (string, error) {
 	code, err := randomNumericCode(6)
 	if err != nil {
 		return "", err
 	}
 	expiresAt := s.now().Add(s.cfg.SMSCodeTTL)
-	if err := ss.UpdateSMSCode(ctx, user.ID, user.TenantID, hashToken(code), expiresAt); err != nil {
+	if err := ss.UpdateSMSCode(ctx, user.ID, user.TenantID, smsCodeHash(scope, code), expiresAt); err != nil {
 		return "", err
 	}
 	if err := s.cfg.SendSMSCode(ctx, SMSCodeDelivery{
@@ -1382,7 +1382,23 @@ func (s *Service) verifySMSCode(ctx context.Context, in SMSCodeVerifyInput, amr 
 // consumeSMSCode checks a code sent by SendSMSCode against the user's stored
 // hash and expiry, and clears it on a match: single use.
 func (s *Service) consumeSMSCode(ctx context.Context, ss SMSStore, user User, code string) (User, error) {
-	matched, err := ss.GetUserBySMSCodeHash(ctx, user.ID, user.TenantID, hashToken(code))
+	return s.consumeScopedSMSCode(ctx, ss, user, "", code)
+}
+
+// smsCodeHash is the hash an SMS code is stored under. The login and
+// second-factor routes store hashToken(code) (scope ""); the session step-up
+// stores it under a scope naming its session (stepUpSMSScope), so that a code
+// one of them sent is never accepted by the other, nor by another session.
+func smsCodeHash(scope, code string) string {
+	if scope == "" {
+		return hashToken(code)
+	}
+	return hashToken(scope + code)
+}
+
+// consumeScopedSMSCode is consumeSMSCode for a code stored under scope.
+func (s *Service) consumeScopedSMSCode(ctx context.Context, ss SMSStore, user User, scope, code string) (User, error) {
+	matched, err := ss.GetUserBySMSCodeHash(ctx, user.ID, user.TenantID, smsCodeHash(scope, code))
 	if err != nil || matched.SMSCodeExpiresAt == nil || s.now().After(matched.SMSCodeExpiresAt.Add(s.cfg.ClockSkew)) {
 		return User{}, ErrInvalidCode
 	}

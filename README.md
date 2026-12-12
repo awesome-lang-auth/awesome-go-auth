@@ -712,17 +712,19 @@ revision the whole contract was extracted from.
   `POST <prefix>/2fa/step-up` since. Every access token of the session, refresh
   after refresh, carries it as `mfa_at`; a session that never presented one has
   none. The step-up takes `{"method":"totp","code"}` (or `{"totpCode"}`),
-  `{"method":"sms"}` to text a code and `{"method":"sms","code"}` to verify it;
-  it moves `mfa_at` to now, adds the factor to `amr` and answers a fresh access
-  token alone (the access cookie, or `accessToken` under bearer), leaving the
-  refresh token and the session as they were. `GET <prefix>/2fa/step-up/methods`
-  lists the factors the session can use as `available2faMethods`. A session
-  accepts only the TOTP secret and the phone number the account held when it
-  opened (a fingerprint keyed with `Config.Secret`), never its own first factor:
-  anything else is `403 REAUTHENTICATION_REQUIRED` before any code is checked or
-  sent. Codes are counted per session before they are checked, and the wrong
-  code that reaches `StepUpFailureLimit` (5) revokes it (`401 SESSION_REVOKED`).
-  Without SMS configured, SMS answers `500 SMS_NOT_CONFIGURED`; without a
+  `{"method":"sms"}` to text a code (stored under a hash scoped to the session,
+  so a `/sms/send` code never steps up) and `{"method":"sms","code"}` to verify
+  it; it moves `mfa_at` to now, adds the factor to `amr` and answers a fresh
+  access token alone (the access cookie, or `accessToken` under bearer), leaving
+  the refresh token and the session as they were.
+  `GET <prefix>/2fa/step-up/methods` lists the factors the session can use as
+  `available2faMethods`. A session accepts only the TOTP secret and the phone
+  number the account held when it opened (a fingerprint keyed with
+  `Config.Secret`), never its own first factor: anything else is
+  `403 REAUTHENTICATION_REQUIRED` before any code is checked or sent. Codes are
+  counted per session before they are checked, and the wrong code that reaches
+  `StepUpFailureLimit` (5) revokes it (`401 SESSION_REVOKED`). Without SMS
+  configured, SMS answers `500 SMS_NOT_CONFIGURED`; without a
   `SessionAuthenticationStore`, both routes answer `501`. `mfa_at` is reserved
   like `amr`.
 - **The reference**: Has no step-up of an existing session: re-proving a factor

@@ -276,9 +276,11 @@ func (s *Service) StepUpMethods(ctx context.Context, accessToken string) ([]stri
 // ErrSMSNotConfigured without Config.SendSMSCode, a phone-less account, a
 // session whose first factor is SMS or whose bound number is not the
 // account's current one (ErrReauthenticationRequired) — so no code is ever
-// sent to a number the session is not bound to. The code is the account's SMS
-// code (SMSStore), with the SMSCodeTTL expiry, as POST <prefix>/sms/send
-// stores it: sending one replaces the other. A send does not count against
+// sent to a number the session is not bound to. The code is stored in the
+// account's SMS-code slot (SMSStore), with the SMSCodeTTL expiry, but under a
+// hash scoped to this session (stepUpSMSScope): only this session's step-up
+// accepts it, and a code POST <prefix>/sms/send texted never steps up. Sending
+// one replaces the other, as the slot is one. A send does not count against
 // StepUpFailureLimit; throttling sends is HTTPConfig.RateLimiter's job, which
 // the adapters put in front of the route.
 func (s *Service) SendStepUpSMS(ctx context.Context, accessToken string) error {
@@ -290,7 +292,7 @@ func (s *Service) SendStepUpSMS(ctx context.Context, accessToken string) error {
 		return err
 	}
 	ss, _ := s.users.(SMSStore)
-	if _, err := s.sendSMSCodeTo(ctx, ss, t.user); err != nil {
+	if _, err := s.sendSMSCodeTo(ctx, ss, t.user, stepUpSMSScope(t.session.ID)); err != nil {
 		return err
 	}
 	return nil
@@ -323,7 +325,8 @@ func (s *Service) SendStepUpSMS(ctx context.Context, accessToken string) error {
 // wrong code that reaches StepUpFailureLimit revokes the session and is
 // ErrSessionRevoked, as is every step-up after it. A TOTP code is checked as
 // /2fa/verify checks it, with the same tolerance and, as there, no replay
-// cache; an SMS code is spent, as /sms/verify spends it.
+// cache; an SMS code must be one SendStepUpSMS sent for this session, and is
+// spent, as /sms/verify spends its own.
 //
 // It raises no event. A step-up is not a login, and neither tree has a
 // publication point for it.
@@ -362,7 +365,7 @@ func (s *Service) StepUp(ctx context.Context, accessToken, method, code string) 
 		s.logf("auth: step-up: session %q of user %q revoked: attempt %d is past the budget of %d", t.session.ID, t.user.ID, attempt.StepUpAttempts, StepUpFailureLimit)
 		return AuthTokens{}, ErrSessionRevoked
 	}
-	amr, wrong, err := s.checkStepUpCode(ctx, t.user, method, code, now)
+	amr, wrong, err := s.checkStepUpCode(ctx, t, method, code, now)
 	if err != nil {
 		return AuthTokens{}, err
 	}
@@ -396,11 +399,27 @@ func (s *Service) StepUp(ctx context.Context, accessToken, method, code string) 
 	return AuthTokens{AccessToken: access, ExpiresIn: s.cfg.AccessTokenTTL}, nil
 }
 
-// checkStepUpCode checks code for method against user. It returns the amr
-// value of the factor when the code is right, a non-nil wrong (ErrInvalidCode
-// for TOTP, errStepUpSMSCode for SMS) when it is not, and err only for a store
-// that failed while spending an SMS code.
-func (s *Service) checkStepUpCode(ctx context.Context, user User, method, code string, now time.Time) (amr string, wrong, err error) {
+// stepUpSMSScope is the scope a step-up SMS code is stored under
+// (smsCodeHash): it names the session that asked for it.
+//
+// The binding is checked against the number on the account at verify time,
+// and the account's SMS code can be sent to whatever number is on it when
+// POST <prefix>/sms/send is called — a public route. Without the scope, a
+// stolen access token could point the phone at a number of its own
+// (/add-phone), have /sms/send text the code there, point the phone back and
+// step up with that code. Scoped, a code is accepted only by the session that
+// had it sent, after the binding was checked; a /sms/send code never steps up,
+// and a step-up code never opens a session on /sms/verify.
+func stepUpSMSScope(sessionID string) string {
+	return "awesome-go-auth/step-up-sms/v1\x00" + sessionID + "\x00"
+}
+
+// checkStepUpCode checks code for method against the session's user. It
+// returns the amr value of the factor when the code is right, a non-nil wrong
+// (ErrInvalidCode for TOTP, errStepUpSMSCode for SMS) when it is not, and err
+// only for a store that failed while spending an SMS code.
+func (s *Service) checkStepUpCode(ctx context.Context, t stepUpTarget, method, code string, now time.Time) (amr string, wrong, err error) {
+	user := t.user
 	switch method {
 	case TwoFactorMethodTOTP:
 		if !validateTOTPCode(user.TOTPSecret, code, now) {
@@ -409,7 +428,7 @@ func (s *Service) checkStepUpCode(ctx context.Context, user User, method, code s
 		return AMROTP, nil, nil
 	case TwoFactorMethodSMS:
 		ss, _ := s.users.(SMSStore)
-		if _, err := s.consumeSMSCode(ctx, ss, user, code); err != nil {
+		if _, err := s.consumeScopedSMSCode(ctx, ss, user, stepUpSMSScope(t.session.ID), code); err != nil {
 			if errors.Is(err, ErrInvalidCode) {
 				return "", errStepUpSMSCode, nil
 			}

@@ -25,7 +25,9 @@ seam, the factor binding and the attempt budget — and adds SMS.
   middleware): `{"method":"totp","code"}` or `{"totpCode"}` verifies a TOTP
   code; `{"method":"sms"}` texts a code to the session's bound phone and
   answers `{"success":true,"codeSent":true}`; `{"method":"sms","code"}`
-  verifies it. A verification moves `mfa_at` to now, adds the factor to `amr`
+  verifies it. That code is stored under a hash scoped to the session, so a
+  code `/sms/send` texted never steps up and a step-up code never opens a
+  session on `/sms/verify`. A verification moves `mfa_at` to now, adds the factor to `amr`
   and answers a fresh access token alone (`HTTPConfig.WriteAccessToken`: the
   access cookie, or `accessToken` under bearer); the refresh token is not
   rotated. **`GET <prefix>/2fa/step-up/methods`** answers
