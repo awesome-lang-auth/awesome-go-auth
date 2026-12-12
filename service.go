@@ -592,6 +592,13 @@ func (s *Service) issueSession(ctx context.Context, user User, methods []string)
 		ExpiresAt:        refreshExp,
 		AuthMethods:      methodsOf(methods),
 	}
+	if hasSecondFactor(methods) {
+		mfaAt := now
+		session.MFAAt = &mfaAt
+	}
+	if len(methods) > 0 {
+		session.TOTPBinding, session.PhoneBinding = s.stepUpBindings(user)
+	}
 	accessToken, _, err := s.mintToken(ctx, user, sessionID, "access", s.cfg.AccessTokenTTL, sessionAuthClaims(session))
 	if err != nil {
 		return AuthTokens{}, "", err

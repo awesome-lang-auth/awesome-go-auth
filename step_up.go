@@ -254,7 +254,17 @@ func normalizeStepUpMethod(method string) string {
 // The errors are the step-up's: ErrInvalidToken, ErrSessionRevoked,
 // ErrUserNotFound, and ErrFeatureNotSupported for a store without the seam.
 func (s *Service) StepUpMethods(ctx context.Context, accessToken string) ([]string, error) {
-	return nil, ErrFeatureNotSupported
+	t, err := s.stepUpTarget(ctx, accessToken)
+	if err != nil {
+		return nil, err
+	}
+	methods := make([]string, 0, 2)
+	for _, method := range []string{TwoFactorMethodTOTP, TwoFactorMethodSMS} {
+		if s.stepUpRefusal(t, method) == nil {
+			methods = append(methods, method)
+		}
+	}
+	return methods, nil
 }
 
 // SendStepUpSMS texts a one-time code to the phone number the session an
@@ -272,7 +282,18 @@ func (s *Service) StepUpMethods(ctx context.Context, accessToken string) ([]stri
 // StepUpFailureLimit; throttling sends is HTTPConfig.RateLimiter's job, which
 // the adapters put in front of the route.
 func (s *Service) SendStepUpSMS(ctx context.Context, accessToken string) error {
-	return ErrFeatureNotSupported
+	t, err := s.stepUpTarget(ctx, accessToken)
+	if err != nil {
+		return err
+	}
+	if err := s.stepUpRefusal(t, TwoFactorMethodSMS); err != nil {
+		return err
+	}
+	ss, _ := s.users.(SMSStore)
+	if _, err := s.sendSMSCodeTo(ctx, ss, t.user); err != nil {
+		return err
+	}
+	return nil
 }
 
 // StepUp re-verifies a second factor of the session an access token belongs
@@ -307,7 +328,72 @@ func (s *Service) SendStepUpSMS(ctx context.Context, accessToken string) error {
 // It raises no event. A step-up is not a login, and neither tree has a
 // publication point for it.
 func (s *Service) StepUp(ctx context.Context, accessToken, method, code string) (AuthTokens, error) {
-	return AuthTokens{}, ErrFeatureNotSupported
+	method = normalizeStepUpMethod(method)
+	code = strings.TrimSpace(code)
+	if method != TwoFactorMethodTOTP && method != TwoFactorMethodSMS {
+		return AuthTokens{}, errStepUpMethod
+	}
+	if code == "" {
+		return AuthTokens{}, errStepUpCodeRequired
+	}
+	t, err := s.stepUpTarget(ctx, accessToken)
+	if err != nil {
+		return AuthTokens{}, err
+	}
+	// Before the code is looked at, so that a factor the session is not bound
+	// to is never worth a guess, and never costs the session its budget either.
+	if err := s.stepUpRefusal(t, method); err != nil {
+		return AuthTokens{}, err
+	}
+	// The attempt is counted before the code is checked, so that concurrent
+	// guesses cannot all be checked against the one try the budget has left:
+	// each gets a count of its own, and one past the limit revokes the session
+	// instead of being checked.
+	now := s.now()
+	attempt, err := t.recorder.RecordStepUpAttempt(ctx, t.session.ID, StepUpFailureLimit, now)
+	switch {
+	case errors.Is(err, ErrSessionRevoked):
+		return AuthTokens{}, ErrSessionRevoked
+	case errors.Is(err, ErrSessionNotFound):
+		return AuthTokens{}, ErrInvalidToken
+	case err != nil:
+		return AuthTokens{}, fmt.Errorf("auth: step-up: count attempt: %w", err)
+	case attempt.RevokedAt != nil:
+		s.logf("auth: step-up: session %q of user %q revoked: attempt %d is past the budget of %d", t.session.ID, t.user.ID, attempt.StepUpAttempts, StepUpFailureLimit)
+		return AuthTokens{}, ErrSessionRevoked
+	}
+	amr, wrong, err := s.checkStepUpCode(ctx, t.user, method, code, now)
+	if err != nil {
+		return AuthTokens{}, err
+	}
+	if wrong != nil {
+		if attempt.StepUpAttempts < StepUpFailureLimit {
+			return AuthTokens{}, wrong
+		}
+		// That was the last try the budget held: end the session now rather
+		// than at its next attempt. The count goes past the limit, which is
+		// what revokes; a session revoked meanwhile is just as ended.
+		if _, err := t.recorder.RecordStepUpAttempt(ctx, t.session.ID, StepUpFailureLimit, now); err != nil &&
+			!errors.Is(err, ErrSessionRevoked) && !errors.Is(err, ErrSessionNotFound) {
+			return AuthTokens{}, fmt.Errorf("auth: step-up: revoke after the last attempt: %w", err)
+		}
+		s.logf("auth: step-up: session %q of user %q revoked after %d wrong codes", t.session.ID, t.user.ID, StepUpFailureLimit)
+		return AuthTokens{}, ErrSessionRevoked
+	}
+	updated, err := t.recorder.RecordSecondFactor(ctx, t.session.ID, withMethod(t.session.AuthMethods, amr), now)
+	switch {
+	case errors.Is(err, ErrSessionRevoked):
+		return AuthTokens{}, ErrSessionRevoked
+	case errors.Is(err, ErrSessionNotFound):
+		return AuthTokens{}, ErrInvalidToken
+	case err != nil:
+		return AuthTokens{}, fmt.Errorf("auth: step-up: record second factor: %w", err)
+	}
+	access, _, err := s.mintToken(ctx, t.user, updated.ID, "access", s.cfg.AccessTokenTTL, sessionAuthClaims(updated))
+	if err != nil {
+		return AuthTokens{}, err
+	}
+	return AuthTokens{AccessToken: access, ExpiresIn: s.cfg.AccessTokenTTL}, nil
 }
 
 // checkStepUpCode checks code for method against user. It returns the amr

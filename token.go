@@ -75,7 +75,7 @@ var authContextClaimNames = []string{ClaimAMR, ClaimAuthTime, ClaimMFAAt}
 // reserved with the name.
 func isReservedClaim(name string) bool {
 	for _, reserved := range reservedClaimNames {
-		if name == reserved {
+		if strings.EqualFold(name, reserved) {
 			return true
 		}
 	}
@@ -176,7 +176,7 @@ func (s *Service) mintToken(ctx context.Context, user User, sessionID, tokenType
 	// them the hook returned goes first — see isReservedClaim — so that the
 	// assignments below and extra are the only members of the payload any
 	// reader, exact or case-insensitive, takes a reserved claim from.
-	deleteAuthContextClaims(payloadClaims)
+	deleteReservedClaims(payloadClaims)
 	payloadClaims["sid"] = sessionID
 	payloadClaims["tid"] = user.TenantID
 	payloadClaims["jti"] = jti

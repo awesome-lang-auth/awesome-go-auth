@@ -516,7 +516,9 @@ func (s *MemorySessionStore) UpdateSession(_ context.Context, session Session) e
 		delete(s.byTokenHashed, current.RefreshTokenHash)
 		s.byTokenHashed[session.RefreshTokenHash] = session.ID
 	}
-	session.AuthMethods = methodsOf(session.AuthMethods)
+	session.AuthMethods = methodsOf(current.AuthMethods)
+	session.MFAAt = copyTime(current.MFAAt)
+	session.StepUpAttempts = current.StepUpAttempts
 	s.byID[session.ID] = session
 	return nil
 }
@@ -529,13 +531,41 @@ func (s *MemorySessionStore) UpdateSession(_ context.Context, session Session) e
 //
 // RecordSecondFactor writes AuthMethods and MFAAt and resets StepUpAttempts.
 func (s *MemorySessionStore) RecordSecondFactor(_ context.Context, sessionID string, methods []string, at time.Time) (Session, error) {
-	return Session{}, ErrFeatureNotSupported
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.byID[sessionID]
+	if !ok {
+		return Session{}, ErrSessionNotFound
+	}
+	if session.RevokedAt != nil {
+		return Session{}, ErrSessionRevoked
+	}
+	session.AuthMethods = methodsOf(methods)
+	session.MFAAt = copyTime(&at)
+	session.StepUpAttempts = 0
+	s.byID[sessionID] = session
+	session.AuthMethods = methodsOf(session.AuthMethods)
+	return session, nil
 }
 
 // RecordStepUpAttempt increments StepUpAttempts and, when the count exceeds
 // limit, sets RevokedAt to at in the same step.
 func (s *MemorySessionStore) RecordStepUpAttempt(_ context.Context, sessionID string, limit int, at time.Time) (Session, error) {
-	return Session{}, ErrFeatureNotSupported
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.byID[sessionID]
+	if !ok {
+		return Session{}, ErrSessionNotFound
+	}
+	if session.RevokedAt != nil {
+		return Session{}, ErrSessionRevoked
+	}
+	session.StepUpAttempts++
+	if session.StepUpAttempts > limit {
+		session.RevokedAt = copyTime(&at)
+	}
+	s.byID[sessionID] = session
+	return session, nil
 }
 
 // copyTime returns a pointer to a copy of *t, or nil.

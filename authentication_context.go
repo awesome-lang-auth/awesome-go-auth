@@ -109,6 +109,9 @@ func sessionAuthClaims(session Session) map[string]any {
 	if !session.CreatedAt.IsZero() {
 		claims[ClaimAuthTime] = session.CreatedAt.Unix()
 	}
+	if session.MFAAt != nil && !session.MFAAt.IsZero() {
+		claims[ClaimMFAAt] = session.MFAAt.Unix()
+	}
 	return claims
 }
 

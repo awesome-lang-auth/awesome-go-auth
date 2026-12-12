@@ -658,6 +658,7 @@ func UserFromRS256Claims(claims map[string]any) User {
 		IsTOTPEnabled:   boolean("isTotpEnabled"),
 		AuthMethods:     claimStrings(claims[ClaimAMR]),
 		AuthTime:        claimNumericDate(claims[ClaimAuthTime]),
+		MFAAt:           claimNumericDate(claims[ClaimMFAAt]),
 	}
 	if len(claims) > 0 {
 		user.CustomClaims = make(map[string]any, len(claims))
