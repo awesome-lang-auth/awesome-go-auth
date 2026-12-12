@@ -26,6 +26,14 @@ var (
 	// the whole family the token belongs to. See IDPRefreshTokenStore.
 	ErrRefreshTokenReused = errors.New("auth: refresh token already used")
 
+	// ErrReauthenticationRequired is the session step-up's answer
+	// (Service.StepUp) for a factor the session may not step up with: one set
+	// on the account after the session opened, one the session recorded no
+	// binding for (Session.TOTPBinding, Session.PhoneBinding), or the
+	// session's own first factor. The remedy is a fresh sign-in, whose session
+	// is bound to the factors the account holds then.
+	ErrReauthenticationRequired = errors.New("auth: this session cannot step up with that factor; sign in again")
+
 	// ErrInvalidInput is a registration missing one of the two fields the route
 	// cannot proceed without. It is deliberately not ErrWeakPassword: an absent
 	// password is not a rejected one, and the default register handler on the

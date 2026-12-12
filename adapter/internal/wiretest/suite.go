@@ -76,6 +76,7 @@ func Run(t *testing.T, mount Mounter) {
 	t.Run("TwoFactor", func(t *testing.T) { testTwoFactor(t, mount) })
 	t.Run("LoginTwoFactor", func(t *testing.T) { testLoginTwoFactor(t, mount) })
 	t.Run("AuthenticationMethods", func(t *testing.T) { testAuthenticationMethods(t, mount) })
+	t.Run("SessionStepUp", func(t *testing.T) { testSessionStepUp(t, mount) })
 	t.Run("ForcedEnrolment", func(t *testing.T) { testForcedEnrolment(t, mount) })
 	t.Run("StepUpModeDefault", func(t *testing.T) { testStepUpModeDefault(t, mount) })
 	t.Run("StepUpEmptyBody", func(t *testing.T) { testStepUpEmptyBody(t, mount) })
@@ -127,14 +128,16 @@ var documentedRoutes = map[string]string{
 	"/link-request":                                   http.MethodPost,
 	"/link-verify":                                    http.MethodPost,
 
-	"/magic-link/send":   http.MethodPost,
-	"/magic-link/verify": http.MethodPost,
-	"/sms/send":          http.MethodPost,
-	"/sms/verify":        http.MethodPost,
-	"/2fa/setup":         http.MethodPost,
-	"/2fa/verify-setup":  http.MethodPost,
-	"/2fa/verify":        http.MethodPost,
-	"/2fa/disable":       http.MethodPost,
+	"/magic-link/send":      http.MethodPost,
+	"/magic-link/verify":    http.MethodPost,
+	"/sms/send":             http.MethodPost,
+	"/sms/verify":           http.MethodPost,
+	"/2fa/setup":            http.MethodPost,
+	"/2fa/verify-setup":     http.MethodPost,
+	"/2fa/verify":           http.MethodPost,
+	"/2fa/disable":          http.MethodPost,
+	auth.StepUpRoute:        http.MethodPost,
+	auth.StepUpMethodsRoute: http.MethodGet,
 
 	"/forgot-password":         http.MethodPost,
 	"/reset-password":          http.MethodPost,

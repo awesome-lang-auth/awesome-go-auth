@@ -40,25 +40,39 @@ type joseHeader struct {
 	Typ string `json:"typ"`
 }
 
-// reservedClaimNames are the session claims issueToken writes after the
-// Config.BuildTokenClaims merge, so that nothing a hook returns survives under
-// these names. The list exists so that a constructor which knows its claim
-// names in advance — UserFieldClaims — can refuse one of them at startup
-// instead of letting the mapping vanish silently on every mint; the seven
-// assignments in issueToken are the reservation itself, and
-// TestReservedClaimNames_MatchIssueToken pins that the two agree.
-var reservedClaimNames = []string{"sid", "tid", "jti", "typ", "iss", "iat", "exp", ClaimAMR, ClaimAuthTime}
+// reservedClaimNames are the claims mintToken owns, so that nothing a
+// Config.BuildTokenClaims hook returns survives under these names. The list
+// exists so that a constructor which knows its claim names in advance —
+// UserFieldClaims — can refuse one of them at startup instead of letting the
+// mapping vanish silently on every mint; mintToken is the reservation itself,
+// and TestReservedClaimNames_MatchIssueToken pins that the two agree.
+//
+// The first seven are the session claims, written after the merge on every
+// token. The last three are the authentication context
+// (authentication_context.go): deleted after the merge on every token, and
+// written back from the session alone — so a hook can neither put an mfa_at
+// on a token nor keep one off.
+var reservedClaimNames = []string{"sid", "tid", "jti", "typ", "iss", "iat", "exp", ClaimAMR, ClaimAuthTime, ClaimMFAAt}
 
-// authContextClaimNames are the two reserved names mintToken writes only from
-// the session (or the challenge) and never from a hook. Unlike the other seven
-// they are removed in every spelling encoding/json would decode into the same
-// field (strings.EqualFold), because tokenClaims reads amr back on the
-// challenge tokens and a hook's "AMR" must not stand in for a missing "amr".
-var authContextClaimNames = []string{ClaimAMR, ClaimAuthTime}
+// authContextClaimNames are the three reserved names mintToken writes only
+// from the session (or the challenge) and never from a hook. The IdP's RS256
+// pair, which carries no session, strips them from the hook's result
+// (deleteAuthContextClaims).
+var authContextClaimNames = []string{ClaimAMR, ClaimAuthTime, ClaimMFAAt}
 
-// isReservedClaim reports whether name is one of reservedClaimNames. The
-// match is exact: claim names are case-sensitive, and "Exp" is a claim of the
-// hook's own that issueToken leaves alone.
+// isReservedClaim reports whether name is one of reservedClaimNames, matched
+// the way encoding/json matches an object member to a struct field: exactly,
+// or else case-insensitively under Unicode simple folding (strings.EqualFold).
+//
+// Claim names are case-sensitive in JWT, so "MFA_AT" is, to the letter of RFC
+// 7519, a claim of its own. But most consumers do not read a payload to the
+// letter: they decode it into a struct — golang-jwt's custom claims, a
+// hand-written authorizer, parseToken here — and encoding/json fills the field
+// tagged "mfa_at" from "MFA_AT" whenever no exact "mfa_at" member is present,
+// and from a later fold-equal member even when one is ("ſid" folds to "sid").
+// A hook that could put such a name on a token would be setting the reserved
+// claim for every reader of that kind, so every fold-equal spelling is
+// reserved with the name.
 func isReservedClaim(name string) bool {
 	for _, reserved := range reservedClaimNames {
 		if name == reserved {
@@ -66,6 +80,31 @@ func isReservedClaim(name string) bool {
 		}
 	}
 	return false
+}
+
+// deleteReservedClaims removes from claims every member isReservedClaim
+// matches. mintToken calls it on the hook's result before it writes the
+// reserved claims itself, so that no spelling of a reserved name survives
+// beside the one it writes.
+func deleteReservedClaims(claims map[string]any) {
+	for name := range claims {
+		if isReservedClaim(name) {
+			delete(claims, name)
+		}
+	}
+}
+
+// deleteAuthContextClaims removes every spelling of the three
+// authentication-context names from claims: the IdP's RS256 pair, which has
+// no session to take them from, strips the hook's result this way.
+func deleteAuthContextClaims(claims map[string]any) {
+	for name := range claims {
+		for _, reserved := range authContextClaimNames {
+			if strings.EqualFold(name, reserved) {
+				delete(claims, name)
+			}
+		}
+	}
 }
 
 // issueToken mints one token for user — an access token, a refresh token or the
@@ -132,14 +171,12 @@ func (s *Service) mintToken(ctx context.Context, user User, sessionID, tokenType
 	// the temp-token-is-typed-not-an-access-token deviation). The reference
 	// gets the same guarantee for its own session claims by assigning sid after
 	// the merge (auth.router.ts:433) and stripping iat/exp before signing
-	// (token.service.ts:19). These seven names are reservedClaimNames.
-	for key := range payloadClaims {
-		for _, reserved := range authContextClaimNames {
-			if strings.EqualFold(key, reserved) {
-				delete(payloadClaims, key)
-			}
-		}
-	}
+	// (token.service.ts:19). These seven names, with the three of the
+	// authentication context, are reservedClaimNames, and every spelling of
+	// them the hook returned goes first — see isReservedClaim — so that the
+	// assignments below and extra are the only members of the payload any
+	// reader, exact or case-insensitive, takes a reserved claim from.
+	deleteAuthContextClaims(payloadClaims)
 	payloadClaims["sid"] = sessionID
 	payloadClaims["tid"] = user.TenantID
 	payloadClaims["jti"] = jti

@@ -301,6 +301,22 @@ func (ad *Adapter) twoFactorVerify(c *gin.Context) {
 	ad.cfg.WriteTokens(c.Writer, c.Request, http.StatusOK, tokens, nil)
 }
 
+// twoFactorStepUp is POST <prefix>/2fa/step-up, behind Middleware. See
+// auth.Auth.ServeStepUp.
+func (ad *Adapter) twoFactorStepUp(c *gin.Context) {
+	var req auth.StepUpRequest
+	if !auth.DecodeOptionalJSON(c.Writer, c.Request, &req) {
+		return
+	}
+	ad.auth.ServeStepUp(ad.cfg, c.Writer, c.Request, req)
+}
+
+// twoFactorStepUpMethods is GET <prefix>/2fa/step-up/methods, behind
+// Middleware. See auth.Auth.ServeStepUpMethods.
+func (ad *Adapter) twoFactorStepUpMethods(c *gin.Context) {
+	ad.auth.ServeStepUpMethods(c.Writer, c.Request)
+}
+
 func (ad *Adapter) twoFactorDisable(c *gin.Context) {
 	user, ok := UserFromContext(c)
 	if !ok {

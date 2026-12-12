@@ -591,6 +591,10 @@ func (idp *IDP) payloadClaims(ctx context.Context, user User) (map[string]any, e
 			claims[key] = value
 		}
 	}
+	// The pair has no session behind it, so it says nothing about how its
+	// user was authenticated: a hook's amr, auth_time or mfa_at, in any
+	// spelling, would be read by UserFromRS256Claims as if it did.
+	deleteAuthContextClaims(claims)
 	return claims, nil
 }
 

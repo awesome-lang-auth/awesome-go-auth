@@ -306,8 +306,8 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (AuthTokens,
 	}
 	// The access token carries the session's authentication context unchanged:
 	// a refresh proves possession of the refresh token, not a factor, so it
-	// neither adds a method nor moves auth_time.
-	newAccess, _, err := s.mintToken(ctx, user, session.ID, "access", s.cfg.AccessTokenTTL, authContextClaims(session.AuthMethods, session.CreatedAt))
+	// neither adds a method nor moves auth_time or mfa_at.
+	newAccess, _, err := s.mintToken(ctx, user, session.ID, "access", s.cfg.AccessTokenTTL, sessionAuthClaims(session))
 	if err != nil {
 		return AuthTokens{}, err
 	}
@@ -564,6 +564,13 @@ func (s *Service) publish(ctx context.Context, build func() Event) {
 // they were presented (authentication_context.go): it is required so that no
 // new way of opening a session can forget to say what it proved. nil means the
 // opener cannot say (IssueTokensForUser), and the tokens then carry no amr.
+//
+// A session whose methods include a second factor after a first one records
+// its opening as MFAAt. A session whose opener said what it proved also
+// records the step-up bindings of user — the row the opener verified — so
+// that POST <prefix>/2fa/step-up later accepts the factors the user held now
+// and no factor set since (stepUpBindings). One whose opener could not say
+// records none, and never steps up.
 func (s *Service) issueSession(ctx context.Context, user User, methods []string) (AuthTokens, string, error) {
 	sessionID, err := newID("ses")
 	if err != nil {
@@ -576,11 +583,7 @@ func (s *Service) issueSession(ctx context.Context, user User, methods []string)
 	// Read after the refresh token, as before amr existed, so CreatedAt never
 	// precedes the refresh token's own clock reading; auth_time is CreatedAt.
 	now := s.now()
-	accessToken, _, err := s.mintToken(ctx, user, sessionID, "access", s.cfg.AccessTokenTTL, authContextClaims(methods, now))
-	if err != nil {
-		return AuthTokens{}, "", err
-	}
-	_, err = s.sessions.CreateSession(ctx, Session{
+	session := Session{
 		ID:               sessionID,
 		UserID:           user.ID,
 		TenantID:         user.TenantID,
@@ -588,7 +591,12 @@ func (s *Service) issueSession(ctx context.Context, user User, methods []string)
 		CreatedAt:        now,
 		ExpiresAt:        refreshExp,
 		AuthMethods:      methodsOf(methods),
-	})
+	}
+	accessToken, _, err := s.mintToken(ctx, user, sessionID, "access", s.cfg.AccessTokenTTL, sessionAuthClaims(session))
+	if err != nil {
+		return AuthTokens{}, "", err
+	}
+	_, err = s.sessions.CreateSession(ctx, session)
 	if err != nil {
 		return AuthTokens{}, "", err
 	}
@@ -1290,6 +1298,15 @@ func (s *Service) SendSMSCode(ctx context.Context, in SMSCodeSendInput) (string,
 	if err != nil || user.PhoneNumber == "" {
 		return "", nil
 	}
+	return s.sendSMSCodeTo(ctx, ss, user)
+}
+
+// sendSMSCodeTo is SendSMSCode for a user already resolved: it mints the code,
+// stores its hash with the SMSCodeTTL expiry and delivers it to
+// user.PhoneNumber through Config.SendSMSCode, which the caller has checked is
+// set. POST <prefix>/2fa/step-up sends through it to the number it has just
+// checked against the session's binding.
+func (s *Service) sendSMSCodeTo(ctx context.Context, ss SMSStore, user User) (string, error) {
 	code, err := randomNumericCode(6)
 	if err != nil {
 		return "", err

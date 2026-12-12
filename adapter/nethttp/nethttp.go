@@ -200,7 +200,7 @@ func (a *Adapter) Mount(mux *http.ServeMux) {
 	}
 }
 
-// mountCredentialRoutes registers the nineteen routes that create, prove,
+// mountCredentialRoutes registers the twenty-one routes that create, prove,
 // deliver or change a credential — auth.ResourceServerGatedRoutes, which is the
 // same list and carries the reasoning. HTTPConfig.ResourceServer is the switch
 // that skips this call, and HTTPConfig.ClosedRegistration the one that skips
@@ -229,6 +229,11 @@ func (a *Adapter) mountCredentialRoutes(mux *http.ServeMux, prefix string) {
 	mux.Handle("POST "+prefix+"/2fa/verify-setup", a.guard(a.enrolmentGate(http.HandlerFunc(a.TwoFactorVerifySetup))))
 	mux.Handle("POST "+prefix+"/2fa/verify", a.guard(http.HandlerFunc(a.TwoFactorVerify)))
 	mux.Handle("POST "+prefix+"/2fa/disable", a.guard(a.Middleware()(http.HandlerFunc(a.TwoFactorDisable))))
+	// The session step-up (auth step_up.go): behind the access middleware, as
+	// /2fa/disable, and inside guard, so HTTPConfig.RateLimiter throttles its
+	// SMS sends as it does /sms/send's.
+	mux.Handle("POST "+prefix+auth.StepUpRoute, a.guard(a.Middleware()(http.HandlerFunc(a.TwoFactorStepUp))))
+	mux.Handle("GET "+prefix+auth.StepUpMethodsRoute, a.guard(a.Middleware()(http.HandlerFunc(a.TwoFactorStepUpMethods))))
 	// Password management and email verification (wire-contract §2). Handlers in
 	// password_email.go.
 	mux.Handle("POST "+prefix+"/forgot-password", a.credentialGuard(http.HandlerFunc(a.ForgotPassword)))
@@ -239,7 +244,7 @@ func (a *Adapter) mountCredentialRoutes(mux *http.ServeMux, prefix string) {
 	mux.Handle("POST "+prefix+"/change-email/request", a.guard(a.Middleware()(http.HandlerFunc(a.ChangeEmailRequest))))
 	mux.Handle("POST "+prefix+"/change-email/confirm", a.credentialGuard(http.HandlerFunc(a.ChangeEmailConfirm)))
 	// The invitation accept route (invitations.go): a credential route, so it
-	// is here and gone under ResourceServer, but not one of the nineteen —
+	// is here and gone under ResourceServer, but not one of the twenty-one —
 	// it exists only on an Auth with an InvitationStore, and
 	// ClosedRegistration, which closes sign-up, leaves it mounted because it
 	// is how an invite-only deployment gets its accounts.

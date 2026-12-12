@@ -27,6 +27,12 @@ const (
 	// ClaimAuthTime is when the session opened — when its user authenticated —
 	// as a NumericDate (OIDC Core §2). A refresh does not move it.
 	ClaimAuthTime = "auth_time"
+	// ClaimMFAAt is when the session last presented a second factor, as a
+	// NumericDate: at the login that opened it, when a second factor completed
+	// the challenge, or at POST <prefix>/2fa/step-up since. It is absent when
+	// the session never presented one, and a refresh does not move it. It is
+	// this library's own claim; no registry defines one.
+	ClaimMFAAt = "mfa_at"
 )
 
 // secondFactorMethods are the methods that, after a first one, make a session
@@ -43,13 +49,21 @@ func (u User) HasAuthMethod(method string) bool {
 
 // HasSecondFactor reports whether the principal's session presented a second
 // factor after a first one: amr has at least two methods and one of them is a
-// second-factor method. A step-up check is then
-// u.HasSecondFactor() && time.Since(u.AuthTime) <= window.
+// second-factor method. It says nothing about when: a check for a recent
+// second factor reads MFAAt, which the login and POST <prefix>/2fa/step-up set
+// and nothing else moves —
+// u.HasSecondFactor() && !u.MFAAt.IsZero() && time.Since(u.MFAAt) <= window.
 func (u User) HasSecondFactor() bool {
-	if len(u.AuthMethods) < 2 {
+	return hasSecondFactor(u.AuthMethods)
+}
+
+// hasSecondFactor is User.HasSecondFactor on a method list. A session opened
+// with such a list records its opening as its MFAAt.
+func hasSecondFactor(methods []string) bool {
+	if len(methods) < 2 {
 		return false
 	}
-	for _, m := range u.AuthMethods[1:] {
+	for _, m := range methods[1:] {
 		if slices.Contains(secondFactorMethods, m) {
 			return true
 		}
@@ -80,17 +94,20 @@ func methodsOf(methods []string) []string {
 	return slices.Clone(methods)
 }
 
-// authContextClaims are the amr and auth_time claims of an access token minted
-// for a session with these methods, opened at authTime. amr is left out when
-// the session recorded no method, and auth_time when the session has no
-// opening time (a row written by a store that dropped it).
-func authContextClaims(methods []string, authTime time.Time) map[string]any {
+// sessionAuthClaims are the amr, auth_time and mfa_at claims of an access
+// token minted for session. Every access token this library mints for a
+// session takes them from here — the login, a refresh, the IdP refresh grant
+// and POST <prefix>/2fa/step-up — so none of the three can be carried on one
+// path and dropped on another. amr is left out when the session recorded no
+// method, auth_time when it has no opening time (a row written by a store
+// that dropped it), and mfa_at when it never presented a second factor.
+func sessionAuthClaims(session Session) map[string]any {
 	claims := map[string]any{}
-	if len(methods) > 0 {
-		claims[ClaimAMR] = slices.Clone(methods)
+	if len(session.AuthMethods) > 0 {
+		claims[ClaimAMR] = slices.Clone(session.AuthMethods)
 	}
-	if !authTime.IsZero() {
-		claims[ClaimAuthTime] = authTime.Unix()
+	if !session.CreatedAt.IsZero() {
+		claims[ClaimAuthTime] = session.CreatedAt.Unix()
 	}
 	return claims
 }

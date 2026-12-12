@@ -727,6 +727,30 @@ func openAPISchemas() map[string]any {
 				},
 			},
 		},
+		// The two step-up answers. StepUpResult is AuthResult without a refresh
+		// token: the step-up re-mints the access token alone, and for an SMS send
+		// it carries codeSent instead. StepUpMethods is what the chooser reads.
+		"StepUpResult": map[string]any{
+			"type":     "object",
+			"required": []string{"success"},
+			"properties": map[string]any{
+				"success":     map[string]any{"type": "boolean", "enum": []bool{true}},
+				"accessToken": map[string]any{"type": "string", "description": "After a verification, bearer callers only; a cookie caller gets the access cookie alone."},
+				"codeSent":    map[string]any{"type": "boolean", "enum": []bool{true}, "description": "After `{\"method\":\"sms\"}` with no code: the code was texted to the session's bound phone."},
+			},
+		},
+		"StepUpMethods": map[string]any{
+			"type":     "object",
+			"required": []string{"success", "available2faMethods"},
+			"properties": map[string]any{
+				"success": map[string]any{"type": "boolean", "enum": []bool{true}},
+				"available2faMethods": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string", "enum": []string{TwoFactorMethodTOTP, TwoFactorMethodSMS}},
+					"description": "The factors POST /2fa/step-up accepts on this session. Empty when there is none: the user signs in again.",
+				},
+			},
+		},
 		"TwoFactorSetupRequired": map[string]any{
 			"type":     "object",
 			"required": []string{"requires2FASetup", "tempToken", "code"},
@@ -1370,6 +1394,44 @@ func openAPIPaths(prefix string) map[string]any {
 				"responses": respond(http.StatusOK, "Second factor disabled", schema("Success"),
 					HTTPErrTwoFactorRequiredForUser, HTTPErrTwoFactorRequiredByPolicy,
 					HTTPErrUserNotFound, HTTPErrNoAccessToken, HTTPErrInvalidAccessToken, HTTPErrCSRFInvalid),
+			},
+		},
+		prefix + StepUpRoute: map[string]any{
+			"post": map[string]any{
+				"summary": "Re-prove a second factor on the current session",
+				"description": "No new login and no new session: the session's `mfa_at` moves to now, its `amr` gains the factor, and a fresh access token " +
+					"is delivered alone — the access cookie, or `accessToken` under `X-Auth-Strategy: bearer`; the refresh token is not rotated. " +
+					"`{\"method\":\"totp\",\"code\"}` (or `{\"totpCode\"}`) verifies an authenticator code; `{\"method\":\"sms\"}` texts a code to the " +
+					"phone the session is bound to and answers `codeSent`, and `{\"method\":\"sms\",\"code\"}` verifies it. " +
+					"A factor set on the account after the session opened, or the session's own first factor, answers `" + CodeReauthenticationRequired + "` " +
+					"before any code is checked or sent. Codes are budgeted per session: the wrong code that reaches " + strconv.Itoa(StepUpFailureLimit) +
+					" revokes the session (`" + CodeSessionRevoked + "`). `501` without a SessionAuthenticationStore.",
+				"operationId": "stepUpSession",
+				"tags":        []string{"TwoFactor"},
+				"security":    anyCredential,
+				"parameters":  protected,
+				"requestBody": body(inline(nil, map[string]any{
+					"method":   map[string]any{"type": "string", "enum": []string{TwoFactorMethodTOTP, TwoFactorMethodSMS}},
+					"code":     map[string]any{"type": "string", "description": "The TOTP or SMS code. Omit it with method sms to have the code sent."},
+					"totpCode": map[string]any{"type": "string", "description": "A TOTP code, as /2fa/verify names it; read when method is absent or totp and code is empty."},
+				})),
+				"responses": respond(http.StatusOK, "Second factor recorded and access token re-minted, or the SMS code sent", schema("StepUpResult"),
+					HTTPErrInvalidBody, HTTPErrStepUpMethodInvalid, HTTPErrStepUpCodeRequired, HTTPErrTOTPNotSetUp, HTTPErrPhoneNotSet,
+					HTTPErrInvalidTOTPCode, HTTPErrInvalidSMSCode, HTTPErrSessionRevoked,
+					HTTPErrNoAccessToken, HTTPErrInvalidAccessToken, HTTPErrCSRFInvalid, HTTPErrReauthenticationRequired,
+					HTTPErrUserNotFound, HTTPErrSMSNotConfigured, HTTPErrNotImplemented),
+			},
+		},
+		prefix + StepUpMethodsRoute: map[string]any{
+			"get": map[string]any{
+				"summary":     "List the factors the current session can step up with",
+				"description": "Each of `totp` and `sms` when POST /2fa/step-up would accept it on this session — the deployment can use it, the account holds it, it is not the session's first factor, and it is the one the session was bound to when it opened.",
+				"operationId": "stepUpMethods",
+				"tags":        []string{"TwoFactor"},
+				"security":    anyCredential,
+				"parameters":  protected,
+				"responses": respond(http.StatusOK, "The factors the step-up accepts", schema("StepUpMethods"),
+					HTTPErrSessionRevoked, HTTPErrNoAccessToken, HTTPErrInvalidAccessToken, HTTPErrUserNotFound, HTTPErrNotImplemented),
 			},
 		},
 	}
