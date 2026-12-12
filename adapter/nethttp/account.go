@@ -121,6 +121,12 @@ func (a *Adapter) AddPhone(w http.ResponseWriter, r *http.Request) {
 	if !decodeAccountBody(w, r, &req) {
 		return
 	}
+	// The phone number is where SMS codes go: on an account with a second
+	// factor, changing it asks for a recent one first.
+	if herr, refused := a.auth.SecondFactorChangeRefusal(r, user); refused {
+		auth.WriteHTTPError(w, herr)
+		return
+	}
 	if _, err := a.auth.UpdatePhoneNumber(r.Context(), auth.AddPhoneInput{
 		UserID:      user.ID,
 		TenantID:    user.TenantID,

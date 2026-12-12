@@ -359,8 +359,9 @@ type Config struct {
 	// the owner then enrols, and keeps it after the token has expired. With
 	// the password, it answers the step-up until the factor is replaced. Treat
 	// a leaked enrolment token as a leaked factor: change the password, then
-	// enrol a new factor in place of that one (signed in, /2fa/setup and
-	// /2fa/verify-setup with an access token replace it).
+	// enrol a new factor in place of that one (signed in with that factor,
+	// /2fa/setup and /2fa/verify-setup with the access token replace it; see
+	// AllowSecondFactorChangeWithoutStepUp).
 	//
 	// What else bounds the token is unchanged. It is minted only by a login
 	// that proved the account's password or by the acceptance of an
@@ -370,6 +371,34 @@ type Config struct {
 	// so reset the password together with the factor (see EnrolOnLogin). Keep
 	// the token out of URLs, storage and logs. WithEnrolmentTokenTTL sets it.
 	EnrolmentTokenTTL time.Duration
+	// AllowSecondFactorChangeWithoutStepUp turns off the gate on changing an
+	// account's second factor (second_factor_change.go) and WEAKENS SECURITY.
+	//
+	// With it false — the zero value, and what DefaultConfig leaves — POST
+	// <prefix>/2fa/setup and /2fa/verify-setup (a voluntary enrolment),
+	// /2fa/disable and /add-phone, on an account that already has a second
+	// factor (an enrolled TOTP, or a phone number with SMS configured), are
+	// refused unless the session presented one of the account's current
+	// factors within SecondFactorChangeMaxAge: 403 STEP_UP_REQUIRED when POST
+	// <prefix>/2fa/step-up can fix that, 403 REAUTHENTICATION_REQUIRED when
+	// only a fresh sign-in can. A first enrolment is unchanged.
+	//
+	// True is the reference's answer and this library's before the gate: an
+	// access token alone replaces or removes the account's authenticator and
+	// sets its phone number, so whoever steals one can lock the owner out and,
+	// with the password, sign in with a factor of their own. Set it only for
+	// a client that cannot step up yet, and for as short a time as possible.
+	// WithSecondFactorChangeWithoutStepUp sets it.
+	AllowSecondFactorChangeWithoutStepUp bool
+	// SecondFactorChangeMaxAge is how recently a session must have presented
+	// one of the account's current second factors (its mfa_at) to change that
+	// second factor; see AllowSecondFactorChangeWithoutStepUp. Zero — the zero
+	// value, and what DefaultConfig leaves — is
+	// DefaultSecondFactorChangeMaxAge, ten minutes. Set, it must lie between
+	// MinSecondFactorChangeMaxAge and MaxSecondFactorChangeMaxAge, one minute
+	// and one hour, or NewService refuses the configuration.
+	// WithSecondFactorChangeMaxAge sets it.
+	SecondFactorChangeMaxAge time.Duration
 	// TwoFactorAppName is the issuer an authenticator app files a TOTP
 	// enrolment under: the `issuer` of the otpauth:// URI POST <prefix>/2fa/setup
 	// returns, and the prefix of its label. It is the reference's
@@ -733,6 +762,10 @@ func (c Config) validate() error {
 	if c.EnrolmentTokenTTL != 0 && (c.EnrolmentTokenTTL < MinEnrolmentTokenTTL || c.EnrolmentTokenTTL > MaxEnrolmentTokenTTL) {
 		return fmt.Errorf("auth: enrolment token ttl must be between %s and %s, or 0 to use the temp token ttl; got %s",
 			MinEnrolmentTokenTTL, MaxEnrolmentTokenTTL, c.EnrolmentTokenTTL)
+	}
+	if c.SecondFactorChangeMaxAge != 0 && (c.SecondFactorChangeMaxAge < MinSecondFactorChangeMaxAge || c.SecondFactorChangeMaxAge > MaxSecondFactorChangeMaxAge) {
+		return fmt.Errorf("auth: second-factor change max age must be between %s and %s, or 0 for the default (%s); got %s",
+			MinSecondFactorChangeMaxAge, MaxSecondFactorChangeMaxAge, DefaultSecondFactorChangeMaxAge, c.SecondFactorChangeMaxAge)
 	}
 	if c.InvitationTTL < 0 {
 		return errors.New("auth: invitation ttl must be > 0, or 0 for the default (72h)")

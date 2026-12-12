@@ -280,6 +280,12 @@ func (a *Adapter) TwoFactorSetup(w http.ResponseWriter, r *http.Request) {
 		auth.WriteJSON(w, http.StatusOK, setup)
 		return
 	}
+	// A voluntary enrolment replaces the account's second factor when it has
+	// one, so it asks for a recent one first (auth.Auth.SecondFactorChangeRefusal).
+	if herr, refused := a.auth.SecondFactorChangeRefusal(r, caller.User); refused {
+		auth.WriteHTTPError(w, herr)
+		return
+	}
 	setup, err := a.auth.NewTOTPEnrolment(caller.User.Email)
 	if err != nil {
 		auth.WriteServiceError(w, err)
@@ -319,6 +325,12 @@ func (a *Adapter) TwoFactorVerifySetup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.cfg.WriteTokens(w, r, http.StatusOK, tokens, nil)
+		return
+	}
+	// A voluntary enrolment replaces the account's second factor when it has
+	// one, so it asks for a recent one first (auth.Auth.SecondFactorChangeRefusal).
+	if herr, refused := a.auth.SecondFactorChangeRefusal(r, caller.User); refused {
+		auth.WriteHTTPError(w, herr)
 		return
 	}
 	if err := a.auth.VerifyTOTPSetup(r.Context(), caller.User.ID, caller.User.TenantID, req.Secret, req.Token); err != nil {
@@ -403,6 +415,11 @@ func (a *Adapter) TwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 	}
 	if required {
 		auth.WriteHTTPError(w, auth.HTTPErrTwoFactorRequiredByPolicy)
+		return
+	}
+	// Last, before the write: removing the factor asks for a recent one.
+	if herr, refused := a.auth.SecondFactorChangeRefusal(r, user); refused {
+		auth.WriteHTTPError(w, herr)
 		return
 	}
 	if err := a.auth.DisableTOTP(r.Context(), user.ID, user.TenantID); err != nil {

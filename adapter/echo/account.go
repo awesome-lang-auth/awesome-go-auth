@@ -101,6 +101,12 @@ func (ad *Adapter) addPhone(c echo.Context) error {
 		auth.WriteHTTPError(c.Response(), auth.HTTPErrInvalidBody)
 		return nil
 	}
+	// The phone number is where SMS codes go: on an account with a second
+	// factor, changing it asks for a recent one first.
+	if herr, refused := ad.auth.SecondFactorChangeRefusal(c.Request(), user); refused {
+		auth.WriteHTTPError(c.Response(), herr)
+		return nil
+	}
 	if _, err := ad.auth.UpdatePhoneNumber(c.Request().Context(), auth.AddPhoneInput{
 		UserID:      user.ID,
 		TenantID:    user.TenantID,
