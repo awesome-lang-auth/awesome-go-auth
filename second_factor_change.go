@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -102,13 +103,107 @@ func (s *Service) holdsSecondFactor(user User) bool {
 //     or a session store without SessionAuthenticationStore: a fresh sign-in
 //     with the second factor, then the change within the window;
 //   - ErrInvalidToken for a token of another account or of a session that is
-//     not there, ErrSessionRevoked for a revoked one, ErrUserNotFound, and
-//     ErrFeatureNotSupported for a session store with no way to look a
-//     session up by id (SessionLookupStore, SessionAdminStore).
+//     not there, ErrSessionRevoked for a revoked one, a wrapped store error
+//     for a user store that cannot be read, and ErrFeatureNotSupported for a
+//     session store with no way to look a session up by id
+//     (SessionLookupStore, SessionAdminStore).
+//
+// An account the user store does not have is nil: it holds no factor, and the
+// route answers for the missing user as it did before the gate.
 func (s *Service) CheckSecondFactorChange(ctx context.Context, userID, tenantID, accessToken string) error {
-	_ = errors.Is
-	_ = slices.Contains[[]string]
-	return nil
+	if s.cfg.AllowSecondFactorChangeWithoutStepUp {
+		return nil
+	}
+	user, err := s.users.GetUserByID(ctx, userID, tenantID)
+	switch {
+	case errors.Is(err, ErrUserNotFound):
+		// An account that is not there holds no factor to take: the route
+		// answers for the missing user as it always has (#31).
+		return nil
+	case err != nil:
+		return userLookupError(err)
+	}
+	if !s.holdsSecondFactor(user) {
+		return nil
+	}
+	// The route authenticated the caller before this, so a token this service
+	// cannot read is one it did not mint — another issuer's, under
+	// HTTPConfig.ResourceServer — or none at all, behind a host's own
+	// authentication: neither says anything about a second factor.
+	if accessToken == "" {
+		return ErrReauthenticationRequired
+	}
+	claims, err := s.parseToken(accessToken, "access")
+	if err != nil {
+		return ErrReauthenticationRequired
+	}
+	if claims.Sub != user.ID || claims.Tid != user.TenantID {
+		return ErrInvalidToken
+	}
+	if claims.Sid == "" {
+		return ErrReauthenticationRequired
+	}
+	session, supported, err := s.lookupSession(ctx, claims.Sid, claims.Sub, claims.Tid)
+	switch {
+	case !supported:
+		return ErrFeatureNotSupported
+	case errors.Is(err, ErrSessionNotFound):
+		return ErrInvalidToken
+	case err != nil:
+		return fmt.Errorf("auth: second-factor change: read session: %w", err)
+	}
+	if err := s.validateSessionState(session, claims); err != nil {
+		return err
+	}
+	if s.provedCurrentFactorRecently(session, user) {
+		return nil
+	}
+	// Short of that, the session either can step up — with a factor it is
+	// bound to that the account still holds — or has to sign in again. The
+	// step-up's own predicate decides, so the answer never sends a client to
+	// a step-up that would refuse it.
+	recorder, ok := s.sessions.(SessionAuthenticationStore)
+	if !ok {
+		return ErrReauthenticationRequired
+	}
+	t := stepUpTarget{recorder: recorder, session: session, user: user}
+	for _, method := range []string{TwoFactorMethodTOTP, TwoFactorMethodSMS} {
+		if s.stepUpRefusal(t, method) == nil {
+			return ErrStepUpRequired
+		}
+	}
+	return ErrReauthenticationRequired
+}
+
+// provedCurrentFactorRecently reports whether session presented one of user's
+// current second factors no longer ago than Config.SecondFactorChangeMaxAge:
+// its mfa_at is that recent, and a method it presented after its first one is
+// TOTP or SMS with the session's binding for that factor equal to the
+// account's. mfa_at moves only when a second factor completes the login or
+// the step-up accepts a bound one, so the pair says the recent proof was of a
+// factor the account still holds — and not of one enrolled through the
+// session's own access token, which no binding covers.
+func (s *Service) provedCurrentFactorRecently(session Session, user User) bool {
+	if session.MFAAt == nil || session.MFAAt.IsZero() {
+		return false
+	}
+	if s.now().Sub(*session.MFAAt) > s.cfg.secondFactorChangeMaxAge() {
+		return false
+	}
+	if len(session.AuthMethods) < 2 {
+		return false
+	}
+	later := session.AuthMethods[1:]
+	if slices.Contains(later, AMROTP) && boundTo(session.TOTPBinding, s.totpBinding(user)) {
+		return true
+	}
+	return slices.Contains(later, AMRSMS) && boundTo(session.PhoneBinding, s.phoneBinding(user))
+}
+
+// boundTo reports whether a session's binding names the account's current
+// factor: both are set and equal.
+func boundTo(binding, current string) bool {
+	return binding != "" && current != "" && secureEqual(binding, current)
 }
 
 // CheckSecondFactorChange delegates to Service.CheckSecondFactorChange.

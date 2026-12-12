@@ -1071,13 +1071,16 @@ func testTwoFactor(t *testing.T, mount Mounter) {
 	t.Run("disable", func(t *testing.T) {
 		env := NewEnv(t, mount, auth.DefaultHTTPConfig())
 		_, tokens := env.Seed("disable2fa@example.com")
-		enrolTOTP(t, env, tokens.AccessToken)
+		secret := enrolTOTP(t, env, tokens.AccessToken)
+		// Removing the factor takes a session that has just proved it
+		// (second_factor_change.go).
+		access := totpBearerSession(t, env, "disable2fa@example.com", secret)
 
-		rec := env.Do(passwordlessBearer(env.Request(http.MethodPost, "/2fa/disable", nil), tokens.AccessToken))
+		rec := env.Do(passwordlessBearer(env.Request(http.MethodPost, "/2fa/disable", nil), access))
 		AssertStatus(t, rec, http.StatusOK)
 		AssertKeys(t, Body(t, rec), "success")
 
-		me := env.Do(passwordlessBearer(httptest.NewRequest(http.MethodGet, env.Config.Prefix()+"/me", nil), tokens.AccessToken))
+		me := env.Do(passwordlessBearer(httptest.NewRequest(http.MethodGet, env.Config.Prefix()+"/me", nil), access))
 		if Body(t, me)["isTotpEnabled"] != false {
 			t.Fatal("the factor survived /2fa/disable")
 		}
@@ -1155,9 +1158,10 @@ func testTwoFactor(t *testing.T, mount Mounter) {
 				RequireEmailVerification: boolPtr(true),
 			})))
 		_, tokens := env.Seed("settingsallows@example.com")
-		enrolTOTP(t, env, tokens.AccessToken)
+		secret := enrolTOTP(t, env, tokens.AccessToken)
+		access := totpBearerSession(t, env, "settingsallows@example.com", secret)
 
-		rec := env.Do(passwordlessBearer(env.Request(http.MethodPost, "/2fa/disable", nil), tokens.AccessToken))
+		rec := env.Do(passwordlessBearer(env.Request(http.MethodPost, "/2fa/disable", nil), access))
 		AssertStatus(t, rec, http.StatusOK)
 		AssertKeys(t, Body(t, rec), "success")
 	})
@@ -1204,6 +1208,17 @@ func testTwoFactor(t *testing.T, mount Mounter) {
 
 // enrolTOTP walks the stateless enrolment: /2fa/setup hands out a secret, the
 // client proves it can generate a code from it, and only then is it stored.
+// enrolTOTPDirect enrols ownSecret for user through the service, past the
+// routes: for an account that already has a second factor, which the routes
+// would only let a session with a recent one replace (second_factor_change.go).
+func enrolTOTPDirect(t *testing.T, env *Env, user auth.User) string {
+	t.Helper()
+	if err := env.Auth.VerifyTOTPSetup(context.Background(), user.ID, user.TenantID, ownSecret, totpCode(t, ownSecret, time.Now())); err != nil {
+		t.Fatalf("enrol TOTP: %v", err)
+	}
+	return ownSecret
+}
+
 func enrolTOTP(t *testing.T, env *Env, accessToken string) string {
 	t.Helper()
 	setup := env.Do(passwordlessBearer(env.Request(http.MethodPost, "/2fa/setup", nil), accessToken))

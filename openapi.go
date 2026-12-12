@@ -1007,15 +1007,19 @@ func openAPIPaths(prefix string) map[string]any {
 		},
 		prefix + "/add-phone": map[string]any{
 			"post": map[string]any{
-				"summary":     "Set or clear the caller's phone number",
-				"description": "An empty phoneNumber clears it. The number is what /sms/send texts.",
+				"summary": "Set or clear the caller's phone number",
+				"description": "An empty phoneNumber clears it. The number is what /sms/send texts." +
+					" On an account that already has a second factor (an enrolled TOTP, or a phone number with SMS configured), the session must have presented one of " +
+					"the account's current factors within Config.SecondFactorChangeMaxAge: otherwise `" + CodeStepUpRequired + "` (call POST /2fa/step-up and retry) " +
+					"or `" + CodeReauthenticationRequired + "` (sign in again with the second factor), and nothing is written.",
 				"operationId": "addPhone",
 				"tags":        []string{"Account"},
 				"security":    anyCredential,
 				"parameters":  protected,
 				"requestBody": body(inline([]string{"phoneNumber"}, map[string]any{"phoneNumber": str})),
 				"responses": respond(http.StatusOK, "Phone number updated", schema("Success"),
-					HTTPErrInvalidBody, HTTPErrNoAccessToken, HTTPErrInvalidAccessToken, HTTPErrCSRFInvalid),
+					HTTPErrInvalidBody, HTTPErrNoAccessToken, HTTPErrInvalidAccessToken, HTTPErrCSRFInvalid,
+					HTTPErrStepUpRequired, HTTPErrReauthenticationRequired),
 			},
 		},
 		prefix + "/account": map[string]any{
@@ -1329,7 +1333,10 @@ func openAPIPaths(prefix string) map[string]any {
 					"The caller is a signed-in user (an access token), or — with Config.EnrolOnLogin — a user whose login answered `" + CodeTwoFactorSetupRequired +
 					"`, presenting that answer's enrolment token as the body's `tempToken` or as a bearer credential. " +
 					"A body `tempToken` takes precedence over an access credential and must be a valid enrolment token. " +
-					"A forced enrolment is answered the secret the server mints for its token, the same on every call.",
+					"A forced enrolment is answered the secret the server mints for its token, the same on every call." +
+					" On an account that already has a second factor (an enrolled TOTP, or a phone number with SMS configured), the session must have presented one of " +
+					"the account's current factors within Config.SecondFactorChangeMaxAge: otherwise `" + CodeStepUpRequired + "` (call POST /2fa/step-up and retry) " +
+					"or `" + CodeReauthenticationRequired + "` (sign in again with the second factor), and nothing is written.",
 				"operationId": "setupTwoFactor",
 				"tags":        []string{"TwoFactor"},
 				"security":    anyCredential,
@@ -1341,7 +1348,8 @@ func openAPIPaths(prefix string) map[string]any {
 					})),
 				},
 				"responses": respond(http.StatusOK, "Enrolment material", schema("TOTPSetup"),
-					HTTPErrNoAccessToken, HTTPErrInvalidAccessToken, HTTPErrInvalidTempToken, HTTPErrCSRFInvalid),
+					HTTPErrNoAccessToken, HTTPErrInvalidAccessToken, HTTPErrInvalidTempToken, HTTPErrCSRFInvalid,
+					HTTPErrStepUpRequired, HTTPErrReauthenticationRequired),
 			},
 		},
 		prefix + "/2fa/verify-setup": map[string]any{
@@ -1352,7 +1360,11 @@ func openAPIPaths(prefix string) map[string]any {
 					"On a forced one — the enrolment token of a `" + CodeTwoFactorSetupRequired + "` answer, as the body's `tempToken` " +
 					"or as a bearer credential, with Config.EnrolOnLogin — `secret` must be the one /2fa/setup answered for that " +
 					"token, the factor is stored and the session is opened exactly as /2fa/verify opens it: " +
-					"the session cookies, or `accessToken` and `refreshToken` under `X-Auth-Strategy: bearer`.",
+					"the session cookies, or `accessToken` and `refreshToken` under `X-Auth-Strategy: bearer`." +
+					" A voluntary enrolment replaces the enrolled factor:" +
+					" On an account that already has a second factor (an enrolled TOTP, or a phone number with SMS configured), the session must have presented one of " +
+					"the account's current factors within Config.SecondFactorChangeMaxAge: otherwise `" + CodeStepUpRequired + "` (call POST /2fa/step-up and retry) " +
+					"or `" + CodeReauthenticationRequired + "` (sign in again with the second factor), and nothing is written.",
 				"operationId": "verifyTwoFactorSetup",
 				"tags":        []string{"TwoFactor"},
 				"security":    anyCredential,
@@ -1364,7 +1376,8 @@ func openAPIPaths(prefix string) map[string]any {
 				})),
 				"responses": respond(http.StatusOK, "Second factor enabled; on a forced enrolment, the session is issued", schema("AuthResult"),
 					HTTPErrInvalidBody, HTTPErrInvalidTOTPSetupCode, HTTPErrNoAccessToken,
-					HTTPErrInvalidAccessToken, HTTPErrInvalidTempToken, HTTPErrCSRFInvalid),
+					HTTPErrInvalidAccessToken, HTTPErrInvalidTempToken, HTTPErrCSRFInvalid,
+					HTTPErrStepUpRequired, HTTPErrReauthenticationRequired),
 			},
 		},
 		prefix + "/2fa/verify": map[string]any{
@@ -1385,15 +1398,19 @@ func openAPIPaths(prefix string) map[string]any {
 		},
 		prefix + "/2fa/disable": map[string]any{
 			"post": map[string]any{
-				"summary":     "Turn the second factor off",
-				"description": "Refused when the user or the deployment requires 2FA. The user is re-read from the store, so a flag set after the access token was issued is still honoured.",
+				"summary": "Turn the second factor off",
+				"description": "Refused when the user or the deployment requires 2FA. The user is re-read from the store, so a flag set after the access token was issued is still honoured." +
+					" On an account that already has a second factor (an enrolled TOTP, or a phone number with SMS configured), the session must have presented one of " +
+					"the account's current factors within Config.SecondFactorChangeMaxAge: otherwise `" + CodeStepUpRequired + "` (call POST /2fa/step-up and retry) " +
+					"or `" + CodeReauthenticationRequired + "` (sign in again with the second factor), and nothing is written.",
 				"operationId": "disableTwoFactor",
 				"tags":        []string{"TwoFactor"},
 				"security":    anyCredential,
 				"parameters":  protected,
 				"responses": respond(http.StatusOK, "Second factor disabled", schema("Success"),
 					HTTPErrTwoFactorRequiredForUser, HTTPErrTwoFactorRequiredByPolicy,
-					HTTPErrUserNotFound, HTTPErrNoAccessToken, HTTPErrInvalidAccessToken, HTTPErrCSRFInvalid),
+					HTTPErrUserNotFound, HTTPErrNoAccessToken, HTTPErrInvalidAccessToken, HTTPErrCSRFInvalid,
+					HTTPErrStepUpRequired, HTTPErrReauthenticationRequired),
 			},
 		},
 		prefix + StepUpRoute: map[string]any{

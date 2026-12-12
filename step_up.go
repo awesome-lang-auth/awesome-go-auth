@@ -26,10 +26,12 @@ import (
 //
 //   - The factor is one the session was bound to when it opened
 //     (Session.TOTPBinding, Session.PhoneBinding). Whoever holds a session's
-//     access token can enrol a TOTP secret (/2fa/setup) or change the phone
-//     number (/add-phone); a code of that factor proves nothing the token did
-//     not, so it is answered 403 REAUTHENTICATION_REQUIRED before any code is
-//     checked or any SMS sent.
+//     access token can enrol the first TOTP secret of an account with no
+//     second factor (/2fa/setup) or set its phone number (/add-phone), and,
+//     under Config.AllowSecondFactorChangeWithoutStepUp, replace either
+//     (second_factor_change.go); a code of that factor proves nothing the
+//     token did not, so it is answered 403 REAUTHENTICATION_REQUIRED before
+//     any code is checked or any SMS sent.
 //   - Codes are budgeted per session (StepUpFailureLimit): each attempt is
 //     counted before its code is checked, and the wrong code that reaches the
 //     limit revokes the session.

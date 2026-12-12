@@ -86,6 +86,7 @@ var wantDeviationIDs = []string{
 	"link-verify-second-contact",
 	"access-token-carries-amr-and-auth-time",
 	"session-step-up-and-mfa-at",
+	"changing-a-second-factor-asks-for-a-recent-one",
 	"oauth-2fa-redirect-is-built-on-the-conflict-origin",
 	"oauth-provisioning-is-a-policy-not-a-function",
 	"one-time-tokens-are-base64url",
@@ -193,6 +194,10 @@ var wantClaims = map[string][]string{
 	"session-step-up-and-mfa-at": {
 		"mfa_at", "POST <prefix>/2fa/step-up", "available2faMethods", "REAUTHENTICATION_REQUIRED",
 		"StepUpFailureLimit", "SESSION_REVOKED", "SMS_NOT_CONFIGURED", "501", "Config.Secret",
+	},
+	"changing-a-second-factor-asks-for-a-recent-one": {
+		"STEP_UP_REQUIRED", "REAUTHENTICATION_REQUIRED", "Config.SecondFactorChangeMaxAge",
+		"Config.AllowSecondFactorChangeWithoutStepUp", "first enrolment", "POST <prefix>/2fa/step-up",
 	},
 	"link-claims-an-unverified-account": {"password", "session", "verified", "EmailVerificationModeNone"},
 	"oauth-2fa-redirect-is-built-on-the-conflict-origin": {

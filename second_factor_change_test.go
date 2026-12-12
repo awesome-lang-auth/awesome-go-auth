@@ -175,9 +175,8 @@ func TestSecondFactorChangeTokenFailures(t *testing.T) {
 	}
 	wantChange(t, f.checkChange(user, tokens.AccessToken), ErrSessionRevoked)
 
-	if err := f.checkChange(User{ID: "nobody", TenantID: "t1"}, tokens.AccessToken); !errors.Is(err, ErrUserNotFound) {
-		t.Fatalf("unknown user: %v, want ErrUserNotFound", err)
-	}
+	// An account that is not there holds no factor: the route answers for it.
+	wantChange(t, f.checkChange(User{ID: "nobody", TenantID: "t1"}, tokens.AccessToken), nil)
 }
 
 // lookuplessSessions is a session store with no way to read a session by id.

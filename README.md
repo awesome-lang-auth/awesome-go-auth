@@ -134,6 +134,17 @@ access token cannot enrol its own factor and step up with it
 session. See [Session step-up](README_DETAILED.md#session-step-up--post-prefix2fastep-up)
 and the deviation `session-step-up-and-mfa-at`.
 
+On an account that already has a second factor, replacing or disabling the
+authenticator (`/2fa/setup` + `/2fa/verify-setup`, `/2fa/disable`) and changing
+the phone number (`/add-phone`) need a session that presented one of the
+account's current factors in the last `Config.SecondFactorChangeMaxAge` (ten
+minutes): otherwise `403 STEP_UP_REQUIRED` — step up with the factor the
+account already has and retry — or `403 REAUTHENTICATION_REQUIRED` when the
+session cannot step up. A stolen access token can no longer swap the owner's
+factor for its own. A first enrolment is unchanged;
+`WithSecondFactorChangeWithoutStepUp(true)` turns the gate off and weakens
+security. See the deviation `changing-a-second-factor-asks-for-a-recent-one`.
+
 A session opened by `IssueTokensForUser` or the IdP code exchange carries no
 `amr` and never steps up, so such a check refuses it.
 
@@ -738,12 +749,64 @@ revision the whole contract was extracted from.
   stolen access token from enrolling an authenticator or setting a phone number
   of its own through the routes that accept a bare access token and stepping up
   with it.
-- **Limits**: The binding is per session. `/2fa/setup`, `/add-phone` and the SMS
-  login accept what they accepted before, so whoever holds a stolen token and
-  can complete a fresh sign-in gets a session bound to the factor they set; a
-  policy that relies on `mfa_at` should also refuse those routes to sessions
-  without a recent second factor. This library has no verified-phone flag: the
-  bound number is the one on the account when the session opened.
+- **Limits**: The binding is per session. On an account that already has a
+  second factor, `/2fa/setup`, `/2fa/verify-setup`, `/2fa/disable` and
+  `/add-phone` ask for a recent one first
+  (`changing-a-second-factor-asks-for-a-recent-one`); under
+  `Config.AllowSecondFactorChangeWithoutStepUp`, and for the first factor of an
+  account that has none, they accept a bare access token, so whoever holds a
+  stolen one and can complete a fresh sign-in gets a session bound to the factor
+  they set. This library has no verified-phone flag: the bound number is the one
+  on the account when the session opened.
+
+### Changing an account's second factor asks for a recent one
+
+`changing-a-second-factor-asks-for-a-recent-one`
+
+- **Surface**: `POST <prefix>/2fa/setup` and `POST <prefix>/2fa/verify-setup`
+  with an access token, `POST <prefix>/2fa/disable`, `POST <prefix>/add-phone`.
+- **This port**: On an account that already has a second factor — an enrolled
+  TOTP, or a phone number with SMS configured — the four routes act only for a
+  session that presented one of the account's current factors within
+  `Config.SecondFactorChangeMaxAge` (ten minutes by default): its `mfa_at` is
+  that recent, and a factor it presented after its first is one the session is
+  bound to and the account still holds. Otherwise they write nothing and answer
+  `403 {"error":"A recent second factor is required: step up and retry","code":"STEP_UP_REQUIRED"}`
+  when `POST <prefix>/2fa/step-up` would accept one of the session's factors —
+  the client steps up, with the factor it already has, and retries with the
+  access token that answers — or `403 REAUTHENTICATION_REQUIRED` when it would
+  not (a session opened before the factor was set or after it was replaced, an
+  SMS login, a token with no session, another issuer's token): a fresh sign-in
+  with the second factor, then the change within the window. A first enrolment,
+  on an account with no second factor, is unchanged, and so is the forced
+  enrolment of `Config.EnrolOnLogin`. A session store with no lookup by id
+  answers `501` on an account with a factor.
+  `Config.AllowSecondFactorChangeWithoutStepUp`
+  (`WithSecondFactorChangeWithoutStepUp(true)`) restores the reference's answer.
+- **The reference**: Accepts a bare access token on all four: `/2fa/setup` and
+  `/2fa/verify-setup` enrol a new secret in place of the enrolled one,
+  `/2fa/disable` removes it, and `/add-phone` sets any number
+  (`auth.router.ts:698-706`, `auth.router.ts:828-838`, `auth.router.ts:843-853`,
+  `auth.router.ts:880-899`).
+- **Why**: An access token is the credential most likely to leak — it travels on
+  every request — and with the reference's routes it is enough to replace the
+  owner's authenticator or phone with the holder's own, locking the owner out
+  and, with the password, signing in past the second factor. The session step-up
+  keeps such a factor from stepping the stolen session up; this keeps it from
+  being set at all. The proof has to come from the factor the account already
+  holds, because a code of the factor being enrolled proves nothing the token
+  did not.
+- **Client impact**: A shipped client that offers "replace authenticator",
+  "disable 2FA" or "change phone" on an account with a factor meets the new
+  `403` unless its session is fresh: it should call
+  `GET <prefix>/2fa/step-up/methods`, then `POST <prefix>/2fa/step-up`, then
+  retry. A client that cannot yet is kept working by the opt-out, which weakens
+  the account's protection to the reference's.
+- **Not covered**: The gate is on the routes. `Service.VerifyTOTPSetup`,
+  `DisableTOTP` and `UpdatePhoneNumber` take no session and do not apply it; a
+  host calling them from its own handler calls `Auth.SecondFactorChangeRefusal`
+  (or `CheckSecondFactorChange`) first. The administrator console's factor reset
+  is not a session's change and is not gated.
 
 ### `link-verify` can ask for the account's second contact before linking
 

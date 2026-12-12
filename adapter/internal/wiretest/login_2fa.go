@@ -276,7 +276,10 @@ func testLoginTwoFactor(t *testing.T, mount Mounter) {
 		t.Run("TOTP and SMS", func(t *testing.T) {
 			store := phoneUserStore{MemoryUserStore: auth.NewMemoryUserStore(), phone: "+15555550145"}
 			env := challengeEnv(t, mount, challengeOpts{sms: true}, auth.WithUserStore(store))
-			enrolledTOTPEnv(t, env, "mboth@example.com")
+			// The phone is a factor from the start, so the route would ask for it
+			// first: enrolled past the routes.
+			user, _ := env.Seed("mboth@example.com")
+			enrolTOTPDirect(t, env, user)
 			_, methods := loginChallenge(t, env, "mboth@example.com")
 			// The reference's order, not the enrolment order.
 			assertMethods(t, methods, auth.TwoFactorMethodTOTP, auth.TwoFactorMethodSMS)
@@ -288,7 +291,8 @@ func testLoginTwoFactor(t *testing.T, mount Mounter) {
 		t.Run("magic-link follows the mail sender, not the account", func(t *testing.T) {
 			store := phoneUserStore{MemoryUserStore: auth.NewMemoryUserStore(), phone: "+15555550146"}
 			env := challengeEnv(t, mount, challengeOpts{sms: true, mail: true}, auth.WithUserStore(store))
-			enrolledTOTPEnv(t, env, "mall@example.com")
+			user, _ := env.Seed("mall@example.com")
+			enrolTOTPDirect(t, env, user)
 			_, methods := loginChallenge(t, env, "mall@example.com")
 			assertMethods(t, methods, auth.TwoFactorMethodTOTP, auth.TwoFactorMethodSMS, auth.TwoFactorMethodMagicLink)
 		})

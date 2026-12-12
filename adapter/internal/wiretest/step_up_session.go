@@ -1,6 +1,7 @@
 package wiretest
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -183,9 +184,13 @@ func testSessionStepUp(t *testing.T, mount Mounter) {
 
 	t.Run("the user picks among the factors the session can use", func(t *testing.T) {
 		env := challengeEnv(t, mount, challengeOpts{sms: true})
-		_, seeded := env.Seed("suboth@example.com")
-		addPhone(t, env, seeded.AccessToken, "+390000000102")
+		user, seeded := env.Seed("suboth@example.com")
 		secret := enrolTOTP(t, env, seeded.AccessToken)
+		// A second factor beside the first is set past the routes, which would
+		// ask for the first one (second_factor_change.go).
+		if _, err := env.Auth.UpdatePhoneNumber(context.Background(), auth.AddPhoneInput{UserID: user.ID, TenantID: user.TenantID, PhoneNumber: "+390000000102"}); err != nil {
+			t.Fatal(err)
+		}
 		access := totpBearerSession(t, env, "suboth@example.com", secret)
 		if got := stepUpMethods(t, env, access); !slices.Equal(got, []string{auth.TwoFactorMethodTOTP, auth.TwoFactorMethodSMS}) {
 			t.Fatalf("methods = %v, want [totp sms]", got)
