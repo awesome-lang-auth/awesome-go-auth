@@ -633,9 +633,10 @@ var HTTPErrInvalidTokenRS = HTTPError{
 // verified HS256 token. Both are the same six base claims plus tid, because
 // issueToken writes exactly them (token.go).
 //
-// The authentication context is read too: amr into AuthMethods and auth_time
-// into AuthTime (authentication_context.go). They are the OIDC Core claims of
-// those names, so a remote issuer that sets them is read the same way. A claim
+// The authentication context is read too: amr into AuthMethods, auth_time
+// into AuthTime and mfa_at into MFAAt (authentication_context.go). The first
+// two are the OIDC Core claims of those names, so a remote issuer that sets
+// them is read the same way; mfa_at is this library's own. A claim
 // that is absent or of the wrong type leaves its field zero, and an amr holding
 // anything but strings is dropped whole rather than in part.
 func UserFromRS256Claims(claims map[string]any) User {
@@ -657,6 +658,7 @@ func UserFromRS256Claims(claims map[string]any) User {
 		IsTOTPEnabled:   boolean("isTotpEnabled"),
 		AuthMethods:     claimStrings(claims[ClaimAMR]),
 		AuthTime:        claimNumericDate(claims[ClaimAuthTime]),
+		MFAAt:           claimNumericDate(claims[ClaimMFAAt]),
 	}
 	if len(claims) > 0 {
 		user.CustomClaims = make(map[string]any, len(claims))
@@ -851,7 +853,7 @@ func UserFromContext(ctx context.Context) (User, bool) {
 // ResourceServerGatedRoutes is the credential surface HTTPConfig.ResourceServer
 // unmounts, as method-keyed paths relative to the mount prefix.
 //
-// Nineteen routes, and the rule behind the list is one sentence: a route is
+// Twenty-one routes, and the rule behind the list is one sentence: a route is
 // here when it mints, delivers or consumes a credential. Nothing more is
 // claimed for it — in particular, this is not the set of routes that need a
 // local user database; see below.
@@ -875,6 +877,8 @@ func UserFromContext(ctx context.Context) (User, bool) {
 //	POST   /2fa/verify-setup          confirm the enrolment
 //	POST   /2fa/verify                spend a second factor for a session
 //	POST   /2fa/disable               drop the enrolment
+//	POST   /2fa/step-up               re-prove a second factor on a session
+//	GET    /2fa/step-up/methods       the factors the step-up accepts
 //
 // What stays mounted is GET /me, the session routes, PATCH /profile,
 // POST /add-phone, DELETE /account, and the whole OAuth and account-linking
@@ -915,7 +919,10 @@ func UserFromContext(ctx context.Context) (User, bool) {
 // The reference gates six of these — /login, /logout, /refresh, /register,
 // /forgot-password and /reset-password (auth.router.ts:541, :590, :622, :713,
 // :777, :802) — and leaves the other thirteen mounted, where they fail at
-// runtime against a database that is not there. Gating all nineteen is the
+// runtime against a database that is not there; the two step-up routes have
+// no counterpart there. The second is listed here although it only reads:
+// it lists what the first accepts, and means nothing where the first is not
+// mounted. Gating all twenty-one is the
 // resource-server-gates-all-credential-routes deviation; see
 // CompatibilityNotes.
 //
@@ -943,5 +950,7 @@ func ResourceServerGatedRoutes() map[string]string {
 		"/2fa/verify-setup":  http.MethodPost,
 		"/2fa/verify":        http.MethodPost,
 		"/2fa/disable":       http.MethodPost,
+		StepUpRoute:          http.MethodPost,
+		StepUpMethodsRoute:   http.MethodGet,
 	}
 }

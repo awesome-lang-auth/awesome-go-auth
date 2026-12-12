@@ -308,6 +308,24 @@ func (ad *Adapter) twoFactorVerify(c echo.Context) error {
 	return nil
 }
 
+// twoFactorStepUp is POST <prefix>/2fa/step-up, behind Middleware. See
+// auth.Auth.ServeStepUp.
+func (ad *Adapter) twoFactorStepUp(c echo.Context) error {
+	var req auth.StepUpRequest
+	if !auth.DecodeOptionalJSON(c.Response(), c.Request(), &req) {
+		return nil
+	}
+	ad.auth.ServeStepUp(ad.cfg, c.Response(), c.Request(), req)
+	return nil
+}
+
+// twoFactorStepUpMethods is GET <prefix>/2fa/step-up/methods, behind
+// Middleware. See auth.Auth.ServeStepUpMethods.
+func (ad *Adapter) twoFactorStepUpMethods(c echo.Context) error {
+	ad.auth.ServeStepUpMethods(c.Response(), c.Request())
+	return nil
+}
+
 func (ad *Adapter) twoFactorDisable(c echo.Context) error {
 	user, ok := UserFromContext(c)
 	if !ok {

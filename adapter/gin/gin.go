@@ -261,7 +261,7 @@ func (ad *Adapter) Mount(group gin.IRoutes) {
 	}
 }
 
-// mountCredentialRoutes registers the nineteen routes that create, prove,
+// mountCredentialRoutes registers the twenty-one routes that create, prove,
 // deliver or change a credential — auth.ResourceServerGatedRoutes, which is the
 // same list and carries the reasoning. HTTPConfig.ResourceServer is the switch
 // that skips this call, and HTTPConfig.ClosedRegistration the one that skips
@@ -295,6 +295,8 @@ func (ad *Adapter) mountCredentialRoutes(group gin.IRoutes, prefix string) {
 	}
 	group.POST(prefix+"/2fa/verify", ad.guard(ad.twoFactorVerify))
 	group.POST(prefix+"/2fa/disable", ad.guard(ad.Middleware()), ad.twoFactorDisable)
+	group.POST(prefix+auth.StepUpRoute, ad.guard(ad.Middleware()), ad.twoFactorStepUp)
+	group.GET(prefix+auth.StepUpMethodsRoute, ad.guard(ad.Middleware()), ad.twoFactorStepUpMethods)
 	// Password management and email verification (password_email.go).
 	ad.mountPasswordEmail(group, prefix)
 }

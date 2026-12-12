@@ -459,9 +459,10 @@ func NewMemorySessionStore() *MemorySessionStore {
 func (s *MemorySessionStore) CreateSession(_ context.Context, session Session) (Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// The stored row keeps its own copy of the methods, so a caller editing
-	// the slice it passed cannot rewrite the session's amr.
+	// The stored row keeps its own copy of the methods and of mfa_at, so a
+	// caller editing what it passed cannot rewrite the session's claims.
 	session.AuthMethods = methodsOf(session.AuthMethods)
+	session.MFAAt = copyTime(session.MFAAt)
 	s.byID[session.ID] = session
 	s.byTokenHashed[session.RefreshTokenHash] = session.ID
 	return session, nil
@@ -496,6 +497,11 @@ func (s *MemorySessionStore) GetSessionByID(_ context.Context, sessionID string)
 // Service.Refresh reads a session and writes it back rotated, and a logout, an
 // administrator's revocation or a password reset's that lands in between must
 // not be undone by the copy it read.
+//
+// For the same reason it keeps the stored AuthMethods, MFAAt and
+// StepUpAttempts, which only CreateSession and the SessionAuthenticationStore
+// methods write: a step-up, or a step-up attempt, that lands between a
+// refresh's read and its write is not undone by the copy the refresh read.
 func (s *MemorySessionStore) UpdateSession(_ context.Context, session Session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -510,9 +516,65 @@ func (s *MemorySessionStore) UpdateSession(_ context.Context, session Session) e
 		delete(s.byTokenHashed, current.RefreshTokenHash)
 		s.byTokenHashed[session.RefreshTokenHash] = session.ID
 	}
-	session.AuthMethods = methodsOf(session.AuthMethods)
+	session.AuthMethods = methodsOf(current.AuthMethods)
+	session.MFAAt = copyTime(current.MFAAt)
+	session.StepUpAttempts = current.StepUpAttempts
 	s.byID[session.ID] = session
 	return nil
+}
+
+// RecordSecondFactor and RecordStepUpAttempt make MemorySessionStore satisfy
+// SessionAuthenticationStore. Each works under the store's lock: it refuses a
+// session that is missing (ErrSessionNotFound) or revoked (ErrSessionRevoked),
+// and writes its own fields and nothing else, so a refresh-token rotation or a
+// revocation that got there first is kept.
+//
+// RecordSecondFactor writes AuthMethods and MFAAt and resets StepUpAttempts.
+func (s *MemorySessionStore) RecordSecondFactor(_ context.Context, sessionID string, methods []string, at time.Time) (Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.byID[sessionID]
+	if !ok {
+		return Session{}, ErrSessionNotFound
+	}
+	if session.RevokedAt != nil {
+		return Session{}, ErrSessionRevoked
+	}
+	session.AuthMethods = methodsOf(methods)
+	session.MFAAt = copyTime(&at)
+	session.StepUpAttempts = 0
+	s.byID[sessionID] = session
+	session.AuthMethods = methodsOf(session.AuthMethods)
+	return session, nil
+}
+
+// RecordStepUpAttempt increments StepUpAttempts and, when the count exceeds
+// limit, sets RevokedAt to at in the same step.
+func (s *MemorySessionStore) RecordStepUpAttempt(_ context.Context, sessionID string, limit int, at time.Time) (Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.byID[sessionID]
+	if !ok {
+		return Session{}, ErrSessionNotFound
+	}
+	if session.RevokedAt != nil {
+		return Session{}, ErrSessionRevoked
+	}
+	session.StepUpAttempts++
+	if session.StepUpAttempts > limit {
+		session.RevokedAt = copyTime(&at)
+	}
+	s.byID[sessionID] = session
+	return session, nil
+}
+
+// copyTime returns a pointer to a copy of *t, or nil.
+func copyTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	c := *t
+	return &c
 }
 
 func (s *MemorySessionStore) ListSessionsForUser(_ context.Context, userID, tenantID string) ([]Session, error) {

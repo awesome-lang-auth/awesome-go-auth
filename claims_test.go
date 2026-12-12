@@ -181,9 +181,16 @@ func TestUserFieldClaims_RejectsReservedClaimNames(t *testing.T) {
 			}
 		})
 	}
-	// Exact match only: a differently cased or padded name is a claim of the
-	// hook's own, which issueToken leaves alone.
-	for _, claim := range []string{"Exp", "SID", " typ"} {
+	// Matched as encoding/json matches a field: a differently cased spelling,
+	// or one that folds to the name ("ſid"), is refused with it, because a
+	// struct decoder would read it as the reserved claim. A padded name is a
+	// claim of the hook's own, which mintToken leaves alone.
+	for _, claim := range []string{"Exp", "SID", "MFA_AT", "Auth_Time", "\u017fid"} {
+		if _, err := UserFieldClaims(map[string]string{claim: "id"}); err == nil {
+			t.Fatalf("UserFieldClaims(%q) accepted a spelling of a reserved claim", claim)
+		}
+	}
+	for _, claim := range []string{" typ", "mfa", "sid2"} {
 		if _, err := UserFieldClaims(map[string]string{claim: "id"}); err != nil {
 			t.Fatalf("UserFieldClaims(%q) = %v, want the name accepted as a non-reserved claim", claim, err)
 		}
@@ -201,7 +208,7 @@ func TestUserFieldClaims_RejectsReservedClaimNames(t *testing.T) {
 // the list is exactly the seven the docs and the CHANGELOG name — so neither
 // can drift from the other without a test noticing.
 func TestReservedClaimNames_MatchIssueToken(t *testing.T) {
-	const documented = "sid,tid,jti,typ,iss,iat,exp,amr,auth_time"
+	const documented = "sid,tid,jti,typ,iss,iat,exp,amr,auth_time,mfa_at"
 	if got := strings.Join(reservedClaimNames, ","); got != documented {
 		t.Fatalf("reservedClaimNames = %s, want %s (update issueToken, the docs and this test together)", got, documented)
 	}

@@ -97,6 +97,9 @@ Low-level constructor. Use `New()` for most cases.
 | `NewForcedTOTPEnrolment(ctx, enrolmentToken) (TOTPSetup, error)` | The secret and URI of the forced enrolment a token authorises: the server's secret for that token |
 | `CompleteTOTPEnrolment(ctx, enrolmentToken, secret, code) (User, AuthTokens, error)` | Enable TOTP for a user who has to enrol, with the secret the server minted for the token, and open their session, as `/2fa/verify` does |
 | `DisableTOTP(ctx, userID, tenantID) error` | Disable TOTP |
+| `StepUp(ctx, accessToken, method, code) (AuthTokens, error)` | Re-prove a second factor (`totp` or `sms`) on the access token's session: `mfa_at` moves to now and a fresh access token is returned alone — see [Session step-up](#session-step-up--post-prefix2fastep-up) |
+| `SendStepUpSMS(ctx, accessToken) error` | Text a step-up code to the phone the session is bound to |
+| `StepUpMethods(ctx, accessToken) ([]string, error)` | The factors the session can step up with |
 | `SendVerificationEmailToken(ctx, EmailVerificationInput) (string, error)` | Generate email verification token |
 | `VerifyEmail(ctx, VerifyEmailInput) error` | Mark email verified |
 | `RequestEmailChange(ctx, ChangeEmailRequestInput) (string, error)` | Generate email change token |
@@ -893,6 +896,113 @@ the table), so a deployment that can send magic links challenges with them
 rather than asking for enrolment. That is the reference's
 `available2faMethods` rule.
 
+### Session step-up — `POST <prefix>/2fa/step-up`
+
+A sensitive action (an administrator console's, say) can ask for a second
+factor presented a moment ago without a new login: the step-up re-proves a
+factor on the session the access token belongs to. It has no counterpart in
+the reference, and it is registered as the deviation
+`session-step-up-and-mfa-at`.
+
+Every access token says when its session last presented a second factor, as
+the claim `mfa_at` (a NumericDate), beside `amr` and `auth_time`. A session
+opened by a second factor completing the login challenge records its opening
+(`["pwd","otp"]`, `["pwd","sms"]`, `["oauth","otp"]`, ...); a session that
+never presented one has no `mfa_at`. A refresh carries it forward unchanged.
+The verifier exposes it as `User.MFAAt` (zero when absent), so a guard reads:
+
+```go
+ok := !user.MFAAt.IsZero() && time.Since(user.MFAAt) <= 5*time.Minute
+```
+
+`mfa_at` is reserved like `amr` and `auth_time`: no claims hook or webhook can
+set it, in any spelling, and the IdP's RS256 pair carries none of the three.
+
+**The routes.** Both sit behind the access middleware, inside the same chain as
+every auth route (`HTTPConfig.RateLimiter`, then CSRF in cookie mode).
+
+| Request | Answer |
+|---------|--------|
+| `GET <prefix>/2fa/step-up/methods` | `200 {"success":true,"available2faMethods":["totp","sms"]}` — the factors the session can use, possibly `[]` |
+| `POST <prefix>/2fa/step-up` `{"method":"totp","code":"123456"}` | `200 {"success":true}` and the access cookie, or `{"success":true,"accessToken":"…"}` under `X-Auth-Strategy: bearer` |
+| `POST <prefix>/2fa/step-up` `{"totpCode":"123456"}` | the same: `/2fa/verify`'s spelling |
+| `POST <prefix>/2fa/step-up` `{"method":"sms"}` | `200 {"success":true,"codeSent":true}`: a code texted to the session's bound phone; no token |
+| `POST <prefix>/2fa/step-up` `{"method":"sms","code":"123456"}` | as for TOTP |
+
+A verification moves `mfa_at` to now, adds the factor to `amr` (`["pwd"]`
+becomes `["pwd","otp"]`), and re-mints the access token alone: the refresh
+token, its cookie, the session id and `auth_time` are untouched, and the next
+refresh carries the new `mfa_at`. The SMS code goes through the `SendSMSCode`
+sender with the `SMSCodeTTL` expiry and sits in the account's SMS-code slot, so
+one sent by `/sms/send` replaces it and the other way round; but it is stored
+under a hash scoped to the session that asked for it. Only that session's
+step-up accepts it: a code `/sms/send` texted never steps up (otherwise a
+stolen token could point the phone at its own number, have `/sms/send` text the
+code there, point the phone back and step up), and a step-up code never opens a
+session on `/sms/verify`.
+
+**What a session can step up with.** The user picks among the factors active on
+the account, and a factor counts only when:
+
+| Condition | Otherwise |
+|-----------|-----------|
+| the deployment can use it: `SendSMSCode` set and an `SMSStore` for SMS | `500 SMS_NOT_CONFIGURED` / `501` |
+| the account holds it: an enrolled TOTP secret, a phone number | `400 "User not found or 2FA not set up"` / `400 PHONE_NOT_SET` |
+| it is not the session's own first factor (an SMS login cannot step up with SMS) | `403 REAUTHENTICATION_REQUIRED` |
+| it is the factor the session was bound to when it opened | `403 REAUTHENTICATION_REQUIRED` |
+
+The binding is the guard against a stolen access token. `/2fa/setup`,
+`/2fa/verify-setup` and `/add-phone` accept a bare access token, so without it
+whoever holds one could enrol an authenticator or set a phone number of their
+own and step up with it. Every session whose opener said how its user was
+proved records `Session.TOTPBinding` and `Session.PhoneBinding`: a fingerprint,
+keyed with `Config.Secret`, of the TOTP secret and of the phone number the
+account held at that moment. A factor that does not match — enrolled or
+replaced since, a number changed or added since — is refused before any code
+is checked and before any SMS is sent. `IssueTokensForUser` and the IdP code
+exchange record no binding, and such sessions never step up. Rotating
+`Config.Secret` ends every session's ability to step up. There is no
+verified-phone flag in this library: the bound number is the one on the account
+when the session opened.
+
+The binding is per session. Whoever holds a stolen token and can complete a
+fresh sign-in (an SMS login to a number they set, say) gets a session bound to
+that factor; a policy that relies on `mfa_at` should also refuse `/2fa/setup`,
+`/2fa/disable` and `/add-phone` to sessions without a recent second factor.
+
+**The budget.** Codes are counted per session before they are checked, TOTP
+and SMS together, and an accepted code resets the count. The wrong code that
+reaches `StepUpFailureLimit` (5) revokes the session — `401 SESSION_REVOKED`,
+and its refresh token with it. Sending an SMS does not count; throttle sends
+with `HTTPConfig.RateLimiter`.
+
+**Errors.** `StepUpHTTPError` maps them: `400 STEP_UP_METHOD_INVALID` for a
+method that is neither `totp` nor `sms`, `400 STEP_UP_CODE_REQUIRED` for a TOTP
+step-up with no code, `401 "Invalid TOTP code"` and `401 "Invalid or expired SMS
+code"` for a wrong code, `401 SESSION_REVOKED` for a revoked session, and the
+access gate's own `403`s for a missing or invalid token. No event is raised.
+
+**The store seam.** The write goes through `SessionAuthenticationStore`, an
+optional extension of the session store; without it both routes answer `501`.
+
+```go
+type SessionAuthenticationStore interface {
+    // AuthMethods := methods, MFAAt := at, StepUpAttempts := 0 on a live session; nothing else.
+    RecordSecondFactor(ctx context.Context, sessionID string, methods []string, at time.Time) (Session, error)
+    // StepUpAttempts++ and, past limit, RevokedAt := at, in one step on a live session.
+    RecordStepUpAttempt(ctx context.Context, sessionID string, limit int, at time.Time) (Session, error)
+}
+```
+
+Each method is one atomic operation that refuses a missing session
+(`ErrSessionNotFound`) or a revoked one (`ErrSessionRevoked`) in the same step,
+so a concurrent logout or refresh-token rotation is never undone; on DynamoDB
+each is a conditional `UpdateItem` with `ReturnValues: ALL_NEW`. A store that
+implements it persists `MFAAt`, `TOTPBinding`, `PhoneBinding` and
+`StepUpAttempts` with the row, and its `UpdateSession` (what `Refresh` writes
+back) should leave `AuthMethods`, `MFAAt` and `StepUpAttempts` as stored.
+`MemorySessionStore` does all of this.
+
 ### Password verifier (migration seam)
 
 `Config.PasswordVerifier`, set with `WithPasswordVerifier`, lets a deployment
@@ -1218,6 +1328,7 @@ does.
 | `Tenants` | `[]Tenant` | Enriched by TenantStore |
 | `CustomClaims` | `map[string]any` | From the BuildTokenClaims hook; filled by `Me`, nil from `Authenticate` and `VerifyAccess` |
 | `CreatedAt`, `UpdatedAt` | `time.Time` | |
+| `AuthMethods`, `AuthTime`, `MFAAt` | `[]string`, `time.Time`, `time.Time` | The access token's `amr`, `auth_time` and `mfa_at`; filled by `VerifyAccess`, the middleware and `UserFromRS256Claims`, zero on a stored user. `MFAAt` is zero when the session never presented a second factor |
 
 ### `Session`
 
@@ -1228,6 +1339,10 @@ does.
 | `RefreshTokenHash` | `string` | SHA-256 of refresh token |
 | `ExpiresAt` | `time.Time` | |
 | `RevokedAt` | `*time.Time` | Non-nil = revoked |
+| `AuthMethods` | `[]string` | RFC 8176 `amr` values the session was opened with; the step-up adds its factor |
+| `MFAAt` | `*time.Time` | When the session last presented a second factor (`mfa_at`); nil if never |
+| `TOTPBinding`, `PhoneBinding` | `string` | Keyed fingerprints of the TOTP secret and phone number the account held when the session opened; the only factors the [step-up](#session-step-up--post-prefix2fastep-up) accepts |
+| `StepUpAttempts` | `int` | Step-up codes counted since the last accepted one |
 
 ### `AuthTokens`
 
@@ -1292,7 +1407,8 @@ type SessionStore interface {
 | `RolesPermissionsStore` | `AddRoleToUser`, `RemoveRoleFromUser`, `GetRolesForUser`, `CreateRole`, `DeleteRole`, `AddPermissionToRole`, `RemovePermissionFromRole`, `GetPermissionsForRole`, `GetPermissionsForUser`, `UserHasPermission` | CreateRole, AssignRole, UserHasPermission |
 | `TenantStore` | `CreateTenant`, `GetTenantByID`, `GetAllTenants`, `UpdateTenant`, `DeleteTenant`, `AssociateUserWithTenant`, `DisassociateUserFromTenant`, `GetTenantsForUser`, `GetUsersForTenant` | CreateTenant, AddUserToTenant |
 | `UserAccountStore` | `UpdateProfile`, `DeleteUser` | UpdateProfile, DeleteAccount, RevokeInvitation (removes the pending account) |
-| `SessionLookupStore` | `GetSessionByID` | SessionCheckOn=allcalls (`VerifyAccess`, `Authenticate`, `Me`) |
+| `SessionLookupStore` | `GetSessionByID` | SessionCheckOn=allcalls (`VerifyAccess`, `Authenticate`, `Me`); the step-up |
+| `SessionAuthenticationStore` | `RecordSecondFactor`, `RecordStepUpAttempt` | StepUp, SendStepUpSMS, StepUpMethods (`/2fa/step-up`, `/2fa/step-up/methods`) |
 
 ---
 
@@ -1303,7 +1419,7 @@ All provided in the core package for development, testing, and embedded deployme
 | Type | Implements |
 |------|-----------|
 | `MemoryUserStore` | UserStore + UserPasswordStore + MagicLinkStore + SMSStore + TOTPStore + EmailVerificationStore + EmailChangeStore |
-| `MemorySessionStore` | SessionStore + SessionAdminStore |
+| `MemorySessionStore` | SessionStore + SessionAdminStore + SessionLookupStore + SessionAuthenticationStore |
 | `MemoryMetadataStore` | UserMetadataStore |
 | `MemoryRolesPermissionsStore` | RolesPermissionsStore |
 | `MemoryTenantStore` | TenantStore |
@@ -1372,7 +1488,10 @@ result is spread over the reference's six base claims (`sub`, `email`, `role`,
 the reference's `config.buildTokenPayload(user)` may (`auth.router.ts:378-384`). The
 session claims `sid`, `tid`, `jti`, `typ`, `iss`, `iat` and `exp` are reserved: they are
 written after the merge, so a builder value under one of those names is discarded
-rather than minted.
+rather than minted. So are `amr`, `auth_time` and `mfa_at`, which come from the session
+alone. Reserved names are matched as `encoding/json` matches a struct field — exactly
+or case-insensitively (`strings.EqualFold`) — so `MFA_AT` or `Exp` from a builder is
+discarded too: a struct decoder would read it as the reserved claim.
 
 ```go
 type TokenClaimsBuilder = func(ctx context.Context, user User) (map[string]any, error)
@@ -1428,7 +1547,8 @@ consumer's `security.jwt.extraClaims` table, `{claim: {fromUserField: <field>} |
 `loginProvider` (`"local"` when unset). Any other name — a credential column, a Go
 spelling, an enriched collection such as `roles` — is a constructor error, so a typo
 in configuration fails at startup and not on every login. So is a claim *name* that is
-one of the reserved session claims (`sid`, `tid`, `jti`, `typ`, `iss`, `iat`, `exp`):
+one of the reserved claims (`sid`, `tid`, `jti`, `typ`, `iss`, `iat`, `exp`, `amr`,
+`auth_time`, `mfa_at`), in any letter case:
 the mint would discard the mapping every time, and a mapping that can never reach a
 token is a configuration error, not a claim. Mapping over a base claim (`email`,
 `role`, ...) stays allowed. `StaticClaims` has no error to return, so a reserved name
@@ -1505,7 +1625,8 @@ The endpoint answers `2xx` with
 ```
 
 and the `claims` object is merged like any builder's result: it may override the six
-base claims and cannot set the reserved session claims, so a compromised endpoint
+base claims and cannot set the reserved claims (the session claims and `amr`,
+`auth_time`, `mfa_at`, in any letter case), so a compromised endpoint
 cannot retype a token or rebind a session. **Anything else fails the mint** — the
 route answers the generic `500` any failing builder does, and `/me` logs and omits
 `customClaims`: a non-`2xx`, a transport error, the timeout (the caller's context
@@ -3539,7 +3660,7 @@ cfg.ResourceServer = true
 nethttp.MountWithConfig(mux, a, cfg)
 ```
 
-The adapters then register **none** of the nineteen routes that mint, deliver or
+The adapters then register **none** of the twenty-one routes that mint, deliver or
 consume a credential, so each answers `404` from the router:
 
 ```
@@ -3551,13 +3672,13 @@ POST   /forgot-password            POST   /2fa/setup
 POST   /reset-password             POST   /2fa/verify-setup
 POST   /change-password            POST   /2fa/verify
 POST   /send-verification-email    POST   /2fa/disable
-GET    /verify-email
-POST   /change-email/request
+GET    /verify-email               POST   /2fa/step-up
+POST   /change-email/request       GET    /2fa/step-up/methods
 POST   /change-email/confirm
 ```
 
 `ResourceServerGatedRoutes()` returns that list (a fresh map each call).
-`OpenAPIInfo.ResourceServer` drops the same nineteen **operations** from
+`OpenAPIInfo.ResourceServer` drops the same twenty-one **operations** from
 `GenerateOpenAPISpec` — the method, not the whole path item, so a path that ever
 gains a second, ungated method keeps it — and the published spec and the mount
 then agree. Set the two together.
@@ -3588,7 +3709,7 @@ know about an IdP; `OIDCMount.ResourceServerGated` names them instead.
 > `/login`, `/logout`, `/refresh`, `/register`, `/forgot-password`,
 > `/reset-password` (`auth.router.ts:510`, `:541`, `:590`, `:622`, `:713`,
 > `:777`, `:802`) — and leaves the other thirteen mounted over a database it has
-> just declared absent. This port gates all nineteen; see
+> just declared absent. This port gates all twenty-one; see
 > `resource-server-gates-all-credential-routes` in the README's deviations
 > section. To match the reference exactly, leave `ResourceServer` unset and use
 > the middleware alone.
@@ -3653,7 +3774,7 @@ envelope, the per-route error catalog entries, the `X-Auth-Strategy` and
 `X-CSRF-Token` headers, and both the bearer and cookie security schemes. Set
 `APIPrefix` to whatever you passed to `MountWithConfig`; a mismatch documents
 paths the server does not serve. Set `ResourceServer` to whatever you passed as
-`HTTPConfig.ResourceServer`: it drops the nineteen credential operations the adapters
+`HTTPConfig.ResourceServer`: it drops the twenty-one credential operations the adapters
 then leave unmounted (see [Resource server mode](#resource-server-mode)). Set
 `ClosedRegistration` to whatever you passed as `HTTPConfig.ClosedRegistration`: it
 drops `POST /register`, which the adapters then leave unmounted. Set

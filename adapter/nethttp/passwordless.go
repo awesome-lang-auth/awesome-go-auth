@@ -351,6 +351,25 @@ func (a *Adapter) TwoFactorVerify(w http.ResponseWriter, r *http.Request) {
 	a.cfg.WriteTokens(w, r, http.StatusOK, tokens, nil)
 }
 
+// TwoFactorStepUp handles POST <prefix>/2fa/step-up, behind Middleware: a
+// second factor of the caller's session is re-proved and a fresh access token
+// delivered alone, or, for {"method":"sms"} with no code, an SMS code is sent
+// to the session's bound phone. See auth.Service.StepUp.
+func (a *Adapter) TwoFactorStepUp(w http.ResponseWriter, r *http.Request) {
+	var req auth.StepUpRequest
+	if !auth.DecodeOptionalJSON(w, r, &req) {
+		return
+	}
+	a.auth.ServeStepUp(a.cfg, w, r, req)
+}
+
+// TwoFactorStepUpMethods handles GET <prefix>/2fa/step-up/methods, behind
+// Middleware: the factors the caller's session can step up with. See
+// auth.Service.StepUpMethods.
+func (a *Adapter) TwoFactorStepUpMethods(w http.ResponseWriter, r *http.Request) {
+	a.auth.ServeStepUpMethods(w, r)
+}
+
 // TwoFactorDisable handles POST <prefix>/2fa/disable.
 func (a *Adapter) TwoFactorDisable(w http.ResponseWriter, r *http.Request) {
 	user, ok := UserFromContext(r.Context())

@@ -73,14 +73,18 @@ type User struct {
 	CustomClaims                 map[string]any
 	CreatedAt                    time.Time
 	UpdatedAt                    time.Time
-	// AuthMethods and AuthTime say how and when the session behind an access
-	// token was authenticated: its amr and auth_time claims. They are filled
-	// only on a principal built from a verified token (Auth.VerifyAccess, the
-	// adapters' middleware, UserFromRS256Claims) and are zero on a user read
-	// from a store, which records no authentication. Neither is persisted by a
-	// UserStore or projected onto PublicUser.
+	// AuthMethods, AuthTime and MFAAt say how and when the session behind an
+	// access token was authenticated: its amr, auth_time and mfa_at claims.
+	// They are filled only on a principal built from a verified token
+	// (Auth.VerifyAccess, the adapters' middleware, UserFromRS256Claims) and
+	// are zero on a user read from a store, which records no authentication.
+	// MFAAt is zero when the session never presented a second factor, so a
+	// check such as time.Since(u.MFAAt) <= 5*time.Minute refuses such a
+	// principal on its own. None of the three is persisted by a UserStore or
+	// projected onto PublicUser.
 	AuthMethods []string
 	AuthTime    time.Time
+	MFAAt       time.Time
 }
 
 // LoginProviderLocal is the loginProvider a user without a recorded provider is
@@ -204,7 +208,38 @@ type Session struct {
 	// persists it with the rest of the row; one that does not loses it on the
 	// first refresh, which fails closed: a check for a second factor refuses
 	// the session.
+	//
+	// POST <prefix>/2fa/step-up adds the factor it verified
+	// (SessionAuthenticationStore.RecordSecondFactor).
 	AuthMethods []string
+	// MFAAt is when the session last presented a second factor: at the login
+	// that opened it (a challenge completed by a second factor), or at POST
+	// <prefix>/2fa/step-up since. It is nil for a session that never presented
+	// one, and the mfa_at claim is then absent. The persistence rule of
+	// AuthMethods applies.
+	MFAAt *time.Time
+	// TOTPBinding and PhoneBinding name the factors POST <prefix>/2fa/step-up
+	// accepts on this session: a fingerprint, keyed with Config.Secret, of the
+	// TOTP secret and of the phone number the user held when the session
+	// opened. Each is empty when the user had no such factor then, and both are
+	// empty for a session whose opener could not say how its user was proved
+	// (Service.IssueTokensForUser, the IdP code exchange); an empty binding
+	// never steps up.
+	//
+	// They are what keeps a factor set after the session opened — a TOTP
+	// secret enrolled through /2fa/setup, or a phone number changed through
+	// /add-phone, by whoever holds the session's access token — from moving
+	// the session's mfa_at. Its holder gets a session that can step up with
+	// it by signing in again. A SessionStore persists both with the row; one
+	// that does not fails closed (403 REAUTHENTICATION_REQUIRED).
+	TOTPBinding  string
+	PhoneBinding string
+	// StepUpAttempts counts the codes POST <prefix>/2fa/step-up has checked,
+	// or is about to check, on this session since the last one it accepted:
+	// each attempt is counted before its code is. The wrong code that reaches
+	// StepUpFailureLimit revokes the session
+	// (SessionAuthenticationStore.RecordStepUpAttempt).
+	StepUpAttempts int
 }
 
 // AuthTokens are the issued access/refresh pair.

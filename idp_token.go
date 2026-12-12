@@ -500,7 +500,7 @@ func (idp *IDP) refreshTokenGrant(ctx context.Context, r *http.Request, client I
 		return nil, tokenServerError()
 	}
 
-	access, _, err := idp.authSvc.mintToken(ctx, user, rec.SessionID, "access", idp.authSvc.cfg.AccessTokenTTL, authContextClaims(session.AuthMethods, session.CreatedAt))
+	access, _, err := idp.authSvc.mintToken(ctx, user, rec.SessionID, "access", idp.authSvc.cfg.AccessTokenTTL, sessionAuthClaims(session))
 	if err != nil {
 		return nil, tokenServerError()
 	}

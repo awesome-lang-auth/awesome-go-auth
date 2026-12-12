@@ -7,6 +7,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Session step-up: a fresh second factor without a new login (`mfa_at`, `POST /2fa/step-up`)
+
+A sensitive action can now ask for a second factor presented a moment ago on
+the session already open: the user re-proves TOTP or SMS, whichever is active
+on the account and picked, and the session's `mfa_at` moves to now. Ports what
+#103 had and `amr`/`auth_time` (U8) left out — `mfa_at`, the route, the store
+seam, the factor binding and the attempt budget — and adds SMS.
+
+#### Added
+- **`mfa_at` on every access token** of a session that presented a second
+  factor: at the login (a second factor completing the challenge) and at the
+  step-up since; a refresh and the IdP `refresh_token` grant carry it
+  unchanged. **`Session.MFAAt`**, **`User.MFAAt`** (filled by `VerifyAccess`,
+  the middleware and `UserFromRS256Claims`), **`ClaimMFAAt`**.
+- **`POST <prefix>/2fa/step-up`** (all four adapters, behind the access
+  middleware): `{"method":"totp","code"}` or `{"totpCode"}` verifies a TOTP
+  code; `{"method":"sms"}` texts a code to the session's bound phone and
+  answers `{"success":true,"codeSent":true}`; `{"method":"sms","code"}`
+  verifies it. That code is stored under a hash scoped to the session, so a
+  code `/sms/send` texted never steps up and a step-up code never opens a
+  session on `/sms/verify`. A verification moves `mfa_at` to now, adds the factor to `amr`
+  and answers a fresh access token alone (`HTTPConfig.WriteAccessToken`: the
+  access cookie, or `accessToken` under bearer); the refresh token is not
+  rotated. **`GET <prefix>/2fa/step-up/methods`** answers
+  `{"success":true,"available2faMethods":[…]}`, the factors the session can
+  use, for a chooser.
+- **Factor binding.** A session records `Session.TOTPBinding` and
+  `Session.PhoneBinding`, fingerprints keyed with `Config.Secret` of the TOTP
+  secret and phone number the account held when it opened. The step-up accepts
+  those alone, and never the session's own first factor: a factor enrolled,
+  replaced or set since answers `403 REAUTHENTICATION_REQUIRED` before any
+  code is checked or SMS sent, so a stolen access token cannot enrol its own
+  authenticator (or set its own number through `/add-phone`) and step up.
+  `IssueTokensForUser` and the IdP code exchange record no binding.
+- **Attempt budget.** Every step-up code is counted per session before it is
+  checked (TOTP and SMS together); an accepted code resets the count, and the
+  wrong code that reaches **`StepUpFailureLimit`** (5) revokes the session. SMS
+  sends do not count; `HTTPConfig.RateLimiter` throttles them.
+- **`SessionAuthenticationStore`** (`RecordSecondFactor`,
+  `RecordStepUpAttempt`), an optional session-store extension the step-up
+  writes through — never `UpdateSession` of a row read earlier — so a
+  concurrent refresh or logout is never undone; without it both routes answer
+  `501`. `MemorySessionStore` implements it.
+- `Service`/`Auth` **`StepUp`**, **`SendStepUpSMS`**, **`StepUpMethods`**,
+  `Auth.ServeStepUp`, `Auth.ServeStepUpMethods`, `StepUpHTTPError`,
+  `StepUpRequest`, `StepUpRoute`, `StepUpMethodsRoute`,
+  `ErrReauthenticationRequired`, `HTTPErrReauthenticationRequired`,
+  `HTTPErrStepUpMethodInvalid`, `HTTPErrStepUpCodeRequired` and their codes,
+  `Session.StepUpAttempts`; `(*nethttp.Adapter).TwoFactorStepUp` and
+  `TwoFactorStepUpMethods`. OpenAPI documents both routes. Deviation
+  `session-step-up-and-mfa-at`.
+
+#### Changed
+- **BREAKING (configuration):** `mfa_at` joins the reserved claim names, and
+  every reserved name (`sid`, `tid`, `jti`, `typ`, `iss`, `iat`, `exp`, `amr`,
+  `auth_time`, `mfa_at`) is now matched as `encoding/json` matches a field,
+  case-insensitively: a claims hook's `Exp` or `MFA_AT` is discarded at mint
+  and `UserFieldClaims` refuses it, because a struct decoder reads it as the
+  reserved claim. The IdP's RS256 pair drops a hook's `amr`, `auth_time` and
+  `mfa_at` in any spelling.
+- `HTTPConfig.ResourceServer` unmounts the two step-up routes too:
+  `ResourceServerGatedRoutes` lists twenty-one.
+- `MemorySessionStore.UpdateSession` keeps the stored `AuthMethods`, `MFAAt`
+  and `StepUpAttempts`, so a refresh's write-back cannot undo a step-up that
+  landed between its read and its write.
+
+#### Store note
+A `SessionStore` that wants the step-up implements
+`SessionAuthenticationStore` and persists `MFAAt`, `TOTPBinding`,
+`PhoneBinding` and `StepUpAttempts` with the row. One that drops the bindings
+fails closed (`403 REAUTHENTICATION_REQUIRED`); one that drops `MFAAt` loses
+`mfa_at` at the first refresh.
+
+#### Known limits
+- The binding is per session: `/2fa/setup`, `/add-phone` and the SMS login
+  accept what they did, so whoever holds a stolen token and completes a fresh
+  sign-in gets a session bound to the factor they set. A policy relying on
+  `mfa_at` should refuse those routes to sessions without a recent second
+  factor. There is no verified-phone flag: the bound number is the one on the
+  account when the session opened.
+
 ### Email verification mode reachable through Options
 
 A host composed from Options (`New`) could not set
@@ -32,9 +113,8 @@ account its first link, because `/send-verification-email` is authenticated.
 
 Every access token now says how its session was authenticated (RFC 8176
 `amr`) and when (OIDC `auth_time`), so a resource server can require a second
-factor, and a recent one, for a sensitive action from the token alone. This
-release has no step-up route: a session that needs a fresh second factor signs
-in again.
+factor, and a recent one, for a sensitive action from the token alone. The
+session step-up above adds `mfa_at` and the route that refreshes it.
 
 #### Added
 - **`Session.AuthMethods`**, recorded by every path that opens a session:
