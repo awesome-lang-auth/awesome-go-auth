@@ -77,6 +77,7 @@ func Run(t *testing.T, mount Mounter) {
 	t.Run("LoginTwoFactor", func(t *testing.T) { testLoginTwoFactor(t, mount) })
 	t.Run("AuthenticationMethods", func(t *testing.T) { testAuthenticationMethods(t, mount) })
 	t.Run("SessionStepUp", func(t *testing.T) { testSessionStepUp(t, mount) })
+	t.Run("SecondFactorChange", func(t *testing.T) { testSecondFactorChange(t, mount) })
 	t.Run("ForcedEnrolment", func(t *testing.T) { testForcedEnrolment(t, mount) })
 	t.Run("StepUpModeDefault", func(t *testing.T) { testStepUpModeDefault(t, mount) })
 	t.Run("StepUpEmptyBody", func(t *testing.T) { testStepUpEmptyBody(t, mount) })

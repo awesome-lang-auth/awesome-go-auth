@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changing a second factor asks for a recent one
+
+Closes the known limit of the session step-up below: an access token alone
+could replace the account's authenticator (`/2fa/setup` + `/2fa/verify-setup`),
+remove it (`/2fa/disable`) or change the phone number SMS codes go to
+(`/add-phone`). Whoever stole one could lock the owner out and, with the
+password, sign in with a factor of their own; the step-up binding only kept
+that factor from stepping the stolen session up.
+
+#### Changed
+- **BREAKING (behaviour, on by default):** on an account that already has a
+  second factor — an enrolled TOTP, or a phone number with SMS configured —
+  `POST <prefix>/2fa/setup` and `POST <prefix>/2fa/verify-setup` with an access
+  token, `POST <prefix>/2fa/disable` and `POST <prefix>/add-phone` act only for
+  a session that presented one of the account's **current** factors within
+  `Config.SecondFactorChangeMaxAge` (10 minutes): its `mfa_at` is that recent
+  and a factor it presented after its first is one it is bound to and the
+  account still holds, so the proof comes from the existing factor and never
+  from the one being enrolled. Otherwise they write nothing and answer
+  `403 {"error":"A recent second factor is required: step up and retry","code":"STEP_UP_REQUIRED"}`
+  when `POST <prefix>/2fa/step-up` would accept one of the session's factors
+  (step up, then retry with the access token it answers), or
+  `403 REAUTHENTICATION_REQUIRED` when it would not (a session opened before
+  the factor was set or after it was replaced, an SMS login, a session-less or
+  foreign token, a session store without `SessionAuthenticationStore`). A
+  session store with no lookup by id answers `501` there. Unchanged: a first
+  enrolment (an account with no second factor), the forced enrolment of
+  `Config.EnrolOnLogin`, a user the store does not have, the admin console's
+  factor reset, and the `Service` methods, which take no session. All four
+  adapters. Deviation `changing-a-second-factor-asks-for-a-recent-one`.
+
+#### Added
+- **`Config.AllowSecondFactorChangeWithoutStepUp`** /
+  **`WithSecondFactorChangeWithoutStepUp(bool)`**: the opt-out. `true` restores
+  the previous behaviour and **weakens security**; keep it for a client that
+  cannot step up yet, for as short a time as possible.
+- **`Config.SecondFactorChangeMaxAge`** / **`WithSecondFactorChangeMaxAge`**:
+  the window, `DefaultSecondFactorChangeMaxAge` (10 minutes) when zero, and
+  `MinSecondFactorChangeMaxAge`..`MaxSecondFactorChangeMaxAge` (1 minute to
+  1 hour) when set; `New` refuses anything else.
+- `Service`/`Auth` **`CheckSecondFactorChange`**,
+  **`Auth.SecondFactorChangeRefusal`** (the gate the adapters call, for a host
+  that mounts its own handlers), `SecondFactorChangeHTTPError`,
+  **`ErrStepUpRequired`**, **`HTTPErrStepUpRequired`**, **`CodeStepUpRequired`**.
+  OpenAPI documents the two `403`s on the four routes.
+
+#### Migration
+A client that offers "replace authenticator", "disable 2FA" or "change phone"
+on an account with a factor handles `403 STEP_UP_REQUIRED` with
+`GET <prefix>/2fa/step-up/methods`, `POST <prefix>/2fa/step-up`, and a retry;
+`403 REAUTHENTICATION_REQUIRED` with a sign-in. A deployment that cannot ship
+that yet sets `WithSecondFactorChangeWithoutStepUp(true)`.
+
 ### Session step-up: a fresh second factor without a new login (`mfa_at`, `POST /2fa/step-up`)
 
 A sensitive action can now ask for a second factor presented a moment ago on
@@ -86,7 +139,8 @@ fails closed (`403 REAUTHENTICATION_REQUIRED`); one that drops `MFAAt` loses
   sign-in gets a session bound to the factor they set. A policy relying on
   `mfa_at` should refuse those routes to sessions without a recent second
   factor. There is no verified-phone flag: the bound number is the one on the
-  account when the session opened.
+  account when the session opened. *(Closed for an account that already has a
+  second factor by "Changing a second factor asks for a recent one" above.)*
 
 ### Email verification mode reachable through Options
 

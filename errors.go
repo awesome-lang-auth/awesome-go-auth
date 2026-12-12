@@ -34,6 +34,13 @@ var (
 	// is bound to the factors the account holds then.
 	ErrReauthenticationRequired = errors.New("auth: this session cannot step up with that factor; sign in again")
 
+	// ErrStepUpRequired is Service.CheckSecondFactorChange's answer for a
+	// session that may not change the account's second factor yet but can
+	// earn it: it has not presented one of the account's current factors
+	// within Config.SecondFactorChangeMaxAge, and POST <prefix>/2fa/step-up
+	// would accept one. The remedy is that step-up, then the change again.
+	ErrStepUpRequired = errors.New("auth: a recent second factor is required on this session; step up and retry")
+
 	// ErrInvalidInput is a registration missing one of the two fields the route
 	// cannot proceed without. It is deliberately not ErrWeakPassword: an absent
 	// password is not a rejected one, and the default register handler on the

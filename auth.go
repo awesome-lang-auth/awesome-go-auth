@@ -298,6 +298,32 @@ func WithEnrolmentTokenTTL(d time.Duration) Option {
 	}
 }
 
+// WithSecondFactorChangeWithoutStepUp sets
+// Config.AllowSecondFactorChangeWithoutStepUp. True WEAKENS SECURITY: an
+// access token alone then replaces or removes the account's authenticator and
+// sets its phone number, as before the gate, so a stolen one can lock the
+// owner out. The default, false, asks for a recent second factor first.
+//
+//	auth.WithSecondFactorChangeWithoutStepUp(true) // a client that cannot step up yet
+func WithSecondFactorChangeWithoutStepUp(allow bool) Option {
+	return func(b *authBuilder) error {
+		b.cfg.AllowSecondFactorChangeWithoutStepUp = allow
+		return nil
+	}
+}
+
+// WithSecondFactorChangeMaxAge sets Config.SecondFactorChangeMaxAge: how
+// recently the session must have presented one of the account's second
+// factors to change it. Zero is DefaultSecondFactorChangeMaxAge; a set value
+// lies between MinSecondFactorChangeMaxAge and MaxSecondFactorChangeMaxAge, or
+// New refuses it.
+func WithSecondFactorChangeMaxAge(d time.Duration) Option {
+	return func(b *authBuilder) error {
+		b.cfg.SecondFactorChangeMaxAge = d
+		return nil
+	}
+}
+
 // WithIssueSessionOnRegister sets Config.IssueSessionOnRegister: whether a
 // successful POST <prefix>/register also logs the new account in, as a
 // successful POST <prefix>/login would.

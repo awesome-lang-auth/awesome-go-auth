@@ -1,6 +1,7 @@
 package wiretest
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -183,9 +184,13 @@ func testSessionStepUp(t *testing.T, mount Mounter) {
 
 	t.Run("the user picks among the factors the session can use", func(t *testing.T) {
 		env := challengeEnv(t, mount, challengeOpts{sms: true})
-		_, seeded := env.Seed("suboth@example.com")
-		addPhone(t, env, seeded.AccessToken, "+390000000102")
+		user, seeded := env.Seed("suboth@example.com")
 		secret := enrolTOTP(t, env, seeded.AccessToken)
+		// A second factor beside the first is set past the routes, which would
+		// ask for the first one (second_factor_change.go).
+		if _, err := env.Auth.UpdatePhoneNumber(context.Background(), auth.AddPhoneInput{UserID: user.ID, TenantID: user.TenantID, PhoneNumber: "+390000000102"}); err != nil {
+			t.Fatal(err)
+		}
 		access := totpBearerSession(t, env, "suboth@example.com", secret)
 		if got := stepUpMethods(t, env, access); !slices.Equal(got, []string{auth.TwoFactorMethodTOTP, auth.TwoFactorMethodSMS}) {
 			t.Fatalf("methods = %v, want [totp sms]", got)
@@ -197,7 +202,10 @@ func testSessionStepUp(t *testing.T, mount Mounter) {
 	})
 
 	t.Run("a stolen token cannot bring its own factor", func(t *testing.T) {
-		env := challengeEnv(t, mount, challengeOpts{sms: true})
+		// Opted out of the gate on changing a factor (second_factor_change.go),
+		// which would refuse the changes below outright: the binding is what
+		// still holds there.
+		env := challengeEnv(t, mount, challengeOpts{sms: true}, auth.WithSecondFactorChangeWithoutStepUp(true))
 		_, seeded := env.Seed("sustolen@example.com")
 		addPhone(t, env, seeded.AccessToken, "+390000000103")
 		access, _ := passwordBearerSession(t, env, "sustolen@example.com")
@@ -220,7 +228,8 @@ func testSessionStepUp(t *testing.T, mount Mounter) {
 	})
 
 	t.Run("a code texted while the phone was swapped does not step up", func(t *testing.T) {
-		env := challengeEnv(t, mount, challengeOpts{sms: true})
+		// Opted out of the gate, as above: by default the swap is refused.
+		env := challengeEnv(t, mount, challengeOpts{sms: true}, auth.WithSecondFactorChangeWithoutStepUp(true))
 		user, seeded := env.Seed("suswap@example.com")
 		addPhone(t, env, seeded.AccessToken, "+390000000105")
 		access, _ := passwordBearerSession(t, env, "suswap@example.com")

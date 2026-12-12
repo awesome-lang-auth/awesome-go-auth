@@ -100,6 +100,7 @@ Low-level constructor. Use `New()` for most cases.
 | `StepUp(ctx, accessToken, method, code) (AuthTokens, error)` | Re-prove a second factor (`totp` or `sms`) on the access token's session: `mfa_at` moves to now and a fresh access token is returned alone — see [Session step-up](#session-step-up--post-prefix2fastep-up) |
 | `SendStepUpSMS(ctx, accessToken) error` | Text a step-up code to the phone the session is bound to |
 | `StepUpMethods(ctx, accessToken) ([]string, error)` | The factors the session can step up with |
+| `CheckSecondFactorChange(ctx, userID, tenantID, accessToken) error` | Whether the access token's session may change the account's second factor: `nil`, `ErrStepUpRequired` or `ErrReauthenticationRequired` — see [Changing a second factor](#changing-a-second-factor-asks-for-a-recent-one) |
 | `SendVerificationEmailToken(ctx, EmailVerificationInput) (string, error)` | Generate email verification token |
 | `VerifyEmail(ctx, VerifyEmailInput) error` | Mark email verified |
 | `RequestEmailChange(ctx, ChangeEmailRequestInput) (string, error)` | Generate email change token |
@@ -422,6 +423,8 @@ type Config struct {
     RevokeSessionsOnPasswordReset bool                  // default: false, the reference's answer — see RevokeSessionsOnPasswordReset
     TempTokenTTL          time.Duration                 // default: 5m; the step-up token a 2FA challenge hands the client
     EnrolmentTokenTTL     time.Duration                 // default: 0, TempTokenTTL; the enrolment token under EnrolOnLogin, 1m to 30m — see Mandatory second factor and forced enrolment
+    AllowSecondFactorChangeWithoutStepUp bool           // default: false; true WEAKENS SECURITY — see Changing a second factor asks for a recent one
+    SecondFactorChangeMaxAge time.Duration              // default: 0, 10m; how recent the session's second factor must be to change it, 1m to 1h
     ClockSkew             time.Duration                 // default: 30s
     MinPasswordLen        int                           // default: 8
     BcryptCost            int                           // default: bcrypt.DefaultCost (10); 0 means unset
@@ -967,8 +970,8 @@ when the session opened.
 
 The binding is per session. Whoever holds a stolen token and can complete a
 fresh sign-in (an SMS login to a number they set, say) gets a session bound to
-that factor; a policy that relies on `mfa_at` should also refuse `/2fa/setup`,
-`/2fa/disable` and `/add-phone` to sessions without a recent second factor.
+that factor. That is why, on an account that already has a second factor,
+the routes that change it ask for a recent one first: see [Changing a second factor asks for a recent one](#changing-a-second-factor-asks-for-a-recent-one).
 
 **The budget.** Codes are counted per session before they are checked, TOTP
 and SMS together, and an accepted code resets the count. The wrong code that
@@ -1002,6 +1005,51 @@ implements it persists `MFAAt`, `TOTPBinding`, `PhoneBinding` and
 `StepUpAttempts` with the row, and its `UpdateSession` (what `Refresh` writes
 back) should leave `AuthMethods`, `MFAAt` and `StepUpAttempts` as stored.
 `MemorySessionStore` does all of this.
+
+### Changing a second factor asks for a recent one
+
+On an account that already has a second factor — an enrolled TOTP, or a phone
+number with SMS configured — four routes act only for a session that presented
+one of the account's **current** factors no longer ago than
+`Config.SecondFactorChangeMaxAge` (default `DefaultSecondFactorChangeMaxAge`,
+ten minutes; one minute to one hour when set):
+
+| Route | What it would change |
+|-------|----------------------|
+| `POST <prefix>/2fa/setup` and `POST <prefix>/2fa/verify-setup` with an access token | the authenticator, replaced by a new one |
+| `POST <prefix>/2fa/disable` | the authenticator, removed |
+| `POST <prefix>/add-phone` | the phone number SMS codes go to, set, changed or cleared |
+
+"Presented recently" means the session's `mfa_at` is within the window **and**
+a factor it presented after its first one (`amr`) is one it is bound to and the
+account still holds. So the proof comes from the factor the account already
+has: a factor enrolled through the session's own access token is not bound, and
+a factor replaced since the session proved it no longer counts.
+
+| Session | Answer |
+|---------|--------|
+| presented a current, bound factor within the window | the route acts as before |
+| can step up (`GET <prefix>/2fa/step-up/methods` is not empty) | `403 {"error":"A recent second factor is required: step up and retry","code":"STEP_UP_REQUIRED"}` |
+| cannot: opened before the factor was set or after it was replaced, an SMS login, `IssueTokensForUser`, another issuer's token, a store without `SessionAuthenticationStore` | `403 REAUTHENTICATION_REQUIRED`: sign in again with the second factor, then change it within the window |
+| a session store with no lookup by id | `501` |
+
+A client handles `STEP_UP_REQUIRED` by calling `POST <prefix>/2fa/step-up`
+with the factor the user already has and retrying with the access token it
+answers. Nothing is written on a refusal, and nothing changes for a first
+enrolment (an account with no second factor), for the forced enrolment of
+`Config.EnrolOnLogin`, or for an account the store does not have. A phone
+number with no SMS sender configured is not a factor.
+
+`Service.VerifyTOTPSetup`, `DisableTOTP` and `UpdatePhoneNumber` take no session
+and do not apply the gate: a host that calls them from its own handlers calls
+`Auth.SecondFactorChangeRefusal(r, user)` (or
+`Service.CheckSecondFactorChange(ctx, userID, tenantID, accessToken)`) first.
+
+`Config.AllowSecondFactorChangeWithoutStepUp` (`WithSecondFactorChangeWithoutStepUp(true)`)
+turns the gate off and **weakens security**: an access token alone replaces or
+removes the authenticator and sets the phone number again, so a stolen one can
+lock the owner out and, with the password, sign in with a factor of its own.
+It is registered as the deviation `changing-a-second-factor-asks-for-a-recent-one`.
 
 ### Password verifier (migration seam)
 
@@ -1160,7 +1208,9 @@ Returns a `Config` with sensible defaults.
 
 Called internally; ensures secret length >= 32 and TTLs > 0, and that
 `EnrolmentTokenTTL`, when set, lies between `MinEnrolmentTokenTTL` and
-`MaxEnrolmentTokenTTL` (1 and 30 minutes).
+`MaxEnrolmentTokenTTL` (1 and 30 minutes), and `SecondFactorChangeMaxAge`,
+when set, between `MinSecondFactorChangeMaxAge` and
+`MaxSecondFactorChangeMaxAge` (1 minute and 1 hour).
 
 ---
 
@@ -1450,6 +1500,8 @@ Pass to `auth.New(...)`:
 | `WithRevokeSessionsOnPasswordReset(bool)` | A successful `POST /reset-password` also revokes the account's sessions; off by default, the reference's answer — see [RevokeSessionsOnPasswordReset](#revokesessionsonpasswordreset) |
 | `WithTwoFactorAppName(string)` | Issuer of the TOTP provisioning URI, the reference's `twoFactor.appName`; empty keeps `Issuer` — see [TwoFactorAppName](#twofactorappname-and-the-totp-parameters) |
 | `WithEnrolmentTokenTTL(time.Duration)` | How long the enrolment token of a `2FA_SETUP_REQUIRED` answer lives under `WithEnrolOnLogin(true)`, 1 to 30 minutes; zero or unset keeps `TempTokenTTL` (5 minutes), and the step-up token keeps it always — see [forced enrolment](#mandatory-second-factor-and-forced-enrolment--require2fa) |
+| `WithSecondFactorChangeWithoutStepUp(bool)` | `true` lets a bare access token replace or disable the authenticator and set the phone number on an account that has a second factor, as the reference does; **weakens security**, off by default — see [Changing a second factor](#changing-a-second-factor-asks-for-a-recent-one) |
+| `WithSecondFactorChangeMaxAge(time.Duration)` | How recently the session must have presented a current second factor to change it, 1 minute to 1 hour; zero or unset is 10 minutes |
 | `WithTokenClaimsBuilder(TokenClaimsBuilder)` | Custom JWT claims — see [Custom Claims](#custom-claims) |
 | `WithPasswordVerifier(PasswordVerifier)` | Accept the previous identity provider's password on first login and adopt it locally; a port extension, off unless set — see [Password verifier](#password-verifier-migration-seam) |
 | `WithMagicLinkSender(MagicLinkSender)` | Deliver magic links — see [Delivery](#delivery) |
