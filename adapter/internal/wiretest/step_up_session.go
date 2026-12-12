@@ -219,6 +219,21 @@ func testSessionStepUp(t *testing.T, mount Mounter) {
 			http.StatusForbidden, auth.HTTPErrReauthenticationRequired.Message, auth.CodeReauthenticationRequired)
 	})
 
+	t.Run("a code texted while the phone was swapped does not step up", func(t *testing.T) {
+		env := challengeEnv(t, mount, challengeOpts{sms: true})
+		user, seeded := env.Seed("suswap@example.com")
+		addPhone(t, env, seeded.AccessToken, "+390000000105")
+		access, _ := passwordBearerSession(t, env, "suswap@example.com")
+		// The holder of the token points the phone at its own number, has the
+		// public /sms/send text the account's code there, and points it back.
+		addPhone(t, env, access, "+390000000666")
+		AssertStatus(t, env.Do(env.Request(http.MethodPost, "/sms/send", map[string]any{"userId": user.ID, "tenantId": user.TenantID})), http.StatusOK)
+		code := env.Delivered.SMSCodes[len(env.Delivered.SMSCodes)-1].Code
+		addPhone(t, env, access, "+390000000105")
+		AssertError(t, stepUpBearer(env, access, map[string]any{"method": "sms", "code": code}),
+			http.StatusUnauthorized, auth.HTTPErrInvalidSMSCode.Message, "")
+	})
+
 	t.Run("without SMS configured, SMS answers SMS_NOT_CONFIGURED and TOTP works", func(t *testing.T) {
 		env := challengeEnv(t, mount, challengeOpts{})
 		_, seeded := env.Seed("sunosms@example.com")

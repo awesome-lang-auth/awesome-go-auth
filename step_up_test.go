@@ -881,3 +881,51 @@ func TestStepUp_RequestAndErrors(t *testing.T) {
 		t.Fatal("REAUTHENTICATION_REQUIRED is not a 403")
 	}
 }
+
+// The step-up's SMS code is its own: scoped to the session that asked for it.
+// Without that, the binding checked only the number at verify time, and a
+// stolen token could point the phone at its own number, have the public
+// /sms/send text the account's code there, point the phone back and step up.
+func TestStepUp_SMSCodeIsScopedToTheSession(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a code sent to another number while the phone was swapped", func(t *testing.T) {
+		f := newStepUpFixture(t, true)
+		user := f.register(t, "swap-back@example.com")
+		f.setPhone(t, user, "+390000000201")
+		tokens := f.passwordSession(t, "swap-back@example.com")
+		f.setPhone(t, user, "+390000000666")
+		code, err := f.svc.SendSMSCode(ctx, SMSCodeSendInput{UserID: user.ID, TenantID: user.TenantID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.lastSMS(t).Phone != "+390000000666" {
+			t.Fatal("the setup did not text the swapped-in number")
+		}
+		f.setPhone(t, user, "+390000000201")
+		if _, err := f.svc.StepUp(ctx, tokens.AccessToken, TwoFactorMethodSMS, code); !errors.Is(err, errStepUpSMSCode) {
+			t.Fatalf("StepUp with a /sms/send code = %v, want errStepUpSMSCode", err)
+		}
+	})
+
+	t.Run("a step-up code does not log in, and is not another session's", func(t *testing.T) {
+		f := newStepUpFixture(t, true)
+		user := f.register(t, "scoped@example.com")
+		f.setPhone(t, user, "+390000000202")
+		first := f.passwordSession(t, "scoped@example.com")
+		second := f.passwordSession(t, "scoped@example.com")
+		if err := f.svc.SendStepUpSMS(ctx, first.AccessToken); err != nil {
+			t.Fatal(err)
+		}
+		code := f.lastSMS(t).Code
+		if _, _, err := f.svc.VerifySMSCode(ctx, SMSCodeVerifyInput{UserID: user.ID, TenantID: user.TenantID, Code: code}); err == nil {
+			t.Fatal("a step-up code opened a session on /sms/verify")
+		}
+		if _, err := f.svc.StepUp(ctx, second.AccessToken, TwoFactorMethodSMS, code); !errors.Is(err, errStepUpSMSCode) {
+			t.Fatalf("another session's step-up code = %v, want errStepUpSMSCode", err)
+		}
+		if _, err := f.svc.StepUp(ctx, first.AccessToken, TwoFactorMethodSMS, code); err != nil {
+			t.Fatalf("the session's own code: %v", err)
+		}
+	})
+}
