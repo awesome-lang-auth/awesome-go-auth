@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -407,6 +408,42 @@ func testOAuthNative(t *testing.T, mount Mounter) {
 		AssertNoCookies(t, rec)
 	})
 
+	// The spent record is keyed on what the signature covers, not on the
+	// token's spelling: base64url decoding ignores the unused low bits of the
+	// last signature character and any CR or LF, so one signature has several
+	// spellings that all verify.
+	t.Run("a re-spelled signature is the same spent token", func(t *testing.T) {
+		issuer := newFakeIDTokenIssuer(t)
+		f := newOAuthFixture(t, mount, fixtureOptions{native: issuer})
+		token := issuer.token(t)
+		variants := map[string]string{
+			"low bit of the last signature character flipped": respellSignatureTail(t, token),
+			"line feed inside the signature":                  respellSignatureNewline(t, token),
+		}
+		for name, variant := range variants {
+			assertSameSignature(t, name, token, variant)
+		}
+		AssertStatus(t, f.native(t, token), http.StatusOK)
+		for name, variant := range variants {
+			rec := f.native(t, variant)
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("%s: status %d, want 401 OAUTH_ID_TOKEN_REPLAYED; body %s", name, rec.Code, rec.Body.String())
+				continue
+			}
+			AssertError(t, rec, http.StatusUnauthorized, auth.HTTPErrOAuthIDTokenReplayed.Message, auth.CodeOAuthIDTokenReplayed)
+			AssertNoCookies(t, rec)
+		}
+	})
+
+	t.Run("a spent-token record that cannot be read fails closed", func(t *testing.T) {
+		issuer := newFakeIDTokenIssuer(t)
+		f := newOAuthFixture(t, mount, fixtureOptions{native: issuer, unreadableNativeRecords: true})
+		rec := f.native(t, issuer.token(t))
+		AssertError(t, rec, http.StatusInternalServerError, auth.HTTPErrInternal.Message, auth.HTTPErrInternal.Code)
+		AssertNoCookies(t, rec)
+		f.assertNoAccountFor(t, "oauth@example.com")
+	})
+
 	t.Run("missing fields", func(t *testing.T) {
 		issuer := newFakeIDTokenIssuer(t)
 		f := newOAuthFixture(t, mount, fixtureOptions{native: issuer})
@@ -559,6 +596,46 @@ func testOAuthNative(t *testing.T, mount Mounter) {
 		AssertStatus(t, rec, http.StatusForbidden)
 		f.assertNoAccountFor(t, "oauth@example.com")
 	})
+}
+
+// respellSignatureTail flips the lowest bit of the signature's last base64url
+// character. For an RSA-2048 signature (256 bytes) that bit carries no data.
+func respellSignatureTail(t *testing.T, token string) string {
+	t.Helper()
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	last := token[len(token)-1]
+	idx := strings.IndexByte(alphabet, last)
+	if idx < 0 {
+		t.Fatalf("token does not end in a base64url character: %q", last)
+	}
+	return token[:len(token)-1] + string(alphabet[idx^1])
+}
+
+// respellSignatureNewline puts a line feed in the middle of the signature.
+func respellSignatureNewline(t *testing.T, token string) string {
+	t.Helper()
+	dot := strings.LastIndexByte(token, '.')
+	sig := token[dot+1:]
+	return token[:dot+1] + sig[:len(sig)/2] + "\n" + sig[len(sig)/2:]
+}
+
+// assertSameSignature guards the re-spelling cases against testing nothing: the
+// variant must differ from the token as a string and decode to the very same
+// header, payload and signature bytes.
+func assertSameSignature(t *testing.T, name, token, variant string) {
+	t.Helper()
+	if variant == token {
+		t.Fatalf("%s: the variant is the token itself", name)
+	}
+	a, b := strings.Split(token, "."), strings.Split(variant, ".")
+	if len(a) != 3 || len(b) != 3 || a[0] != b[0] || a[1] != b[1] {
+		t.Fatalf("%s: the variant changes the signed part", name)
+	}
+	sa, errA := base64.RawURLEncoding.DecodeString(a[2])
+	sb, errB := base64.RawURLEncoding.DecodeString(b[2])
+	if errA != nil || errB != nil || string(sa) != string(sb) {
+		t.Fatalf("%s: the variant's signature decodes differently (%v, %v)", name, errA, errB)
+	}
 }
 
 // unsignedToken builds a three-part token with the given header and an empty

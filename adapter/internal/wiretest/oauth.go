@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -151,6 +152,18 @@ func (s expiringPendingLinks) Save(ctx context.Context, key string, meta auth.OA
 	return s.MemoryPendingLinks.Save(ctx, key, meta, 0)
 }
 
+// unreadableNativePendingLinks fails every read of a native spent-token record
+// with an error that is neither not-found nor expired: the store could not say
+// whether the token was spent.
+type unreadableNativePendingLinks struct{ *auth.MemoryPendingLinks }
+
+func (s unreadableNativePendingLinks) Get(ctx context.Context, key string) (auth.OAuthPendingMeta, error) {
+	if strings.HasPrefix(key, "oauth-native-id-token:") {
+		return auth.OAuthPendingMeta{}, errors.New("pending store: throttled")
+	}
+	return s.MemoryPendingLinks.Get(ctx, key)
+}
+
 // oauthFixture is an Env with the OAuth wiring attached.
 type oauthFixture struct {
 	*Env
@@ -201,6 +214,9 @@ type fixtureOptions struct {
 	// native gives the provider native terms pointing at this fake issuer,
 	// which turns POST <prefix>/oauth/{provider}/native on for it.
 	native *fakeIDTokenIssuer
+	// unreadableNativeRecords swaps in a stash whose reads of the native
+	// route's spent-token records fail, as a throttled table does.
+	unreadableNativeRecords bool
 }
 
 const fixtureSiteURL = "https://app.example.com"
@@ -259,6 +275,9 @@ func newOAuthFixture(t *testing.T, mount Mounter, opts fixtureOptions) *oauthFix
 	}
 	if opts.expiringPending {
 		wiring.PendingLinks = expiringPendingLinks{MemoryPendingLinks: fixture.pending}
+	}
+	if opts.unreadableNativeRecords {
+		wiring.PendingLinks = unreadableNativePendingLinks{MemoryPendingLinks: fixture.pending}
 	}
 	options := []auth.Option{auth.WithUserStore(fixture.users), auth.WithOAuth(wiring)}
 	if opts.require2FA {
