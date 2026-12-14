@@ -705,7 +705,8 @@ func CompatibilityNotes() APICompatibilityNotes {
 					"an `exp` in the future, no `iat` in the future, a `sub`, and that nonce; every refusal of the token is " +
 					"`401 OAUTH_ID_TOKEN_INVALID`, a nonce that does not match is `401 OAUTH_NONCE_MISMATCH`, and a token " +
 					"already exchanged is `401 OAUTH_ID_TOKEN_REPLAYED` (its hash is kept in the `PendingLinkStore` until " +
-					"its `exp`; the check is a read then a write, so two presentations racing each other can both pass, and " +
+					"its `exp`, keyed on the signing input so that a re-spelled signature is the same token; the check is a read " +
+					"then a write, so two presentations racing each other can both pass, a read that fails is a `500`, and " +
 					"a token is spent before the account is resolved, so after a conflict the app asks the provider for a " +
 					"new one). The account is then resolved exactly as the callback resolves it, under the same " +
 					"`OAuthProvisioning`; the account conflict is `409 OAUTH_ACCOUNT_CONFLICT` with `provider` and `email`, " +

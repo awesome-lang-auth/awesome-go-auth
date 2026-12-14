@@ -38,11 +38,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NewOAuthService`, where they leave the redirect flow untouched).
 - `Auth.OAuthNative`, `OAuthNativeInput`, `OAuthNativeResult`,
   `WriteOAuthNativeConflict`, `NativeIDTokenRoute`.
+- `ErrPendingLinkNotFound` and `ErrPendingLinkExpired`, returned by
+  `MemoryPendingLinks` (same messages as before). A `PendingLinkStore` used
+  with the native route must report a missing or expired key with them (or an
+  error wrapping them): the route takes only those as "not spent" and fails
+  any other read error closed with `500`. The redirect flow is unchanged and
+  still treats every `Get` error alike.
+- The spent-token record is keyed on the hash of the token's signing input
+  (`header.payload`), not of the whole string: base64url decoding ignores the
+  unused low bits of the signature's last character and skips CR/LF, so one
+  signature has several spellings that all verify, and each would otherwise
+  count as a fresh token.
 
 #### Known limits
 - The single-use record is a read then a write on the `PendingLinkStore`, which
   has no conditional write: two presentations of the same token racing inside
-  one round trip can both pass. The nonce binding still holds for both.
+  one round trip can both pass. The nonce binding still holds for both. This
+  is the only window: re-spelling the signature does not open another, and a
+  read that fails is a `500`, not a pass.
 - The token is spent before the account is resolved, so after a `409`
   conflict (or a refusal by the provisioning policy) the app asks the provider
   for a fresh id token once the link is confirmed.

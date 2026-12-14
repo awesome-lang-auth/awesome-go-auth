@@ -94,7 +94,23 @@ type OAuthUserInfo struct {
 	Raw           map[string]any
 }
 
-// PendingLinkStore holds temporary OAuth link state.
+// ErrPendingLinkNotFound and ErrPendingLinkExpired are what a PendingLinkStore's
+// Get answers, or wraps, for a key it does not hold and for one whose deadline
+// has passed. MemoryPendingLinks returns them.
+//
+// The redirect flow treats every Get error alike, so a store that reports
+// absence some other way keeps working there. The native route does not: it
+// reads its spent-token record to refuse a replay, so it must tell "not spent"
+// from "could not read", and it takes only these two as "not spent". Any other
+// error fails the native sign-in closed (500).
+var (
+	ErrPendingLinkNotFound = errors.New("auth: pending link not found")
+	ErrPendingLinkExpired  = errors.New("auth: pending link expired")
+)
+
+// PendingLinkStore holds temporary OAuth link state. Get reports a missing key
+// with ErrPendingLinkNotFound and an expired one with ErrPendingLinkExpired
+// (or an error wrapping them); see those for which routes depend on it.
 type PendingLinkStore interface {
 	Save(ctx context.Context, state string, meta OAuthPendingMeta, ttl time.Duration) error
 	Get(ctx context.Context, state string) (OAuthPendingMeta, error)

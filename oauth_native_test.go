@@ -1,9 +1,13 @@
 package auth
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The wire behaviour of POST <prefix>/oauth/{provider}/native is pinned on all
@@ -149,4 +153,83 @@ func TestNativeRefusalsMapOntoTheirWireAnswers(t *testing.T) {
 			t.Errorf("OAuthHTTPError(%v) = %+v, want %+v", tc.err, got, tc.want)
 		}
 	}
+}
+
+// TestNativeReplayKeyIgnoresTheSignaturesSpelling: one signing input is one
+// key, whatever the signature segment looks like, and two signing inputs are
+// two keys.
+func TestNativeReplayKeyIgnoresTheSignaturesSpelling(t *testing.T) {
+	const signingInput = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIn0"
+	base := nativeReplayKey(signingInput + ".c2lnbmF0dXJl")
+	for _, other := range []string{
+		signingInput + ".c2lnbmF0dXJm",
+		signingInput + ".c2lnbm\nF0dXJl",
+		signingInput + ".",
+	} {
+		if got := nativeReplayKey(other); got != base {
+			t.Errorf("nativeReplayKey(%q) = %s, want the key of the same signing input %s", other, got, base)
+		}
+	}
+	if nativeReplayKey("eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIyIn0.c2lnbmF0dXJl") == base {
+		t.Error("two signing inputs share a replay key")
+	}
+	if want := "oauth-native-id-token:" + hashToken(signingInput); base != want {
+		t.Errorf("nativeReplayKey = %s, want %s", base, want)
+	}
+}
+
+// TestNativeTokenSpentFailsClosed: only the store's not-found and expired
+// answers, bare or wrapped, mean "not spent".
+func TestNativeTokenSpentFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		err       error
+		wantSpent bool
+		wantErr   bool
+	}{
+		{"record present", nil, true, false},
+		{"not found", ErrPendingLinkNotFound, false, false},
+		{"not found, wrapped", fmt.Errorf("dynamodb: %w", ErrPendingLinkNotFound), false, false},
+		{"expired", ErrPendingLinkExpired, false, false},
+		{"a read that failed", errors.New("throttled"), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spent, err := nativeTokenSpent(ctx, stubPendingGet{err: tc.err}, "k")
+			if spent != tc.wantSpent || (err != nil) != tc.wantErr {
+				t.Fatalf("nativeTokenSpent = %v, %v; want spent %v, error %v", spent, err, tc.wantSpent, tc.wantErr)
+			}
+			if err != nil && OAuthHTTPError(err).Status != http.StatusInternalServerError {
+				t.Errorf("a failed read answers %d, want 500", OAuthHTTPError(err).Status)
+			}
+		})
+	}
+}
+
+// TestMemoryPendingLinksReportsTheSentinels: the in-memory stash is the
+// reference store for the contract the native route reads.
+func TestMemoryPendingLinksReportsTheSentinels(t *testing.T) {
+	ctx := context.Background()
+	m := NewMemoryPendingLinks()
+	if _, err := m.Get(ctx, "absent"); !errors.Is(err, ErrPendingLinkNotFound) {
+		t.Errorf("Get(absent) = %v, want ErrPendingLinkNotFound", err)
+	}
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	if err := m.Save(ctx, "k", OAuthPendingMeta{}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	m.now = func() time.Time { return now.Add(2 * time.Minute) }
+	if _, err := m.Get(ctx, "k"); !errors.Is(err, ErrPendingLinkExpired) {
+		t.Errorf("Get(expired) = %v, want ErrPendingLinkExpired", err)
+	}
+}
+
+type stubPendingGet struct {
+	PendingLinkStore
+	err error
+}
+
+func (s stubPendingGet) Get(context.Context, string) (OAuthPendingMeta, error) {
+	return OAuthPendingMeta{}, s.err
 }

@@ -39,11 +39,14 @@ import (
 //     client id — cannot be exchanged. This is the shape Sign in with Apple
 //     documents and the one the Firebase SDKs use, so the same client code
 //     serves both providers.
-//  4. The token is spent once: a hash of it is recorded in the PendingLinkStore
-//     until its own exp, and a second presentation is refused. The route
-//     therefore needs that store, as it needs the LinkedAccountStore. The
-//     interface offers no conditional write, so the check is a read and then a
-//     write: two presentations of one token racing each other can both pass.
+//  4. The token is spent once: a hash of its signing input is recorded in the
+//     PendingLinkStore until its own exp, and a second presentation is
+//     refused, however its signature segment is spelled (nativeReplayKey).
+//     The route therefore needs that store, as it needs the LinkedAccountStore.
+//     A read of the record that fails with anything but not-found or expired
+//     fails the sign-in closed. The interface offers no conditional write, so
+//     the check is a read and then a write: two presentations of one token
+//     racing each other can both pass.
 //     Either needs the raw nonce as well as the token, so the race helps only
 //     someone who already holds what the honest client holds. The token is
 //     spent before the account is resolved: after a 409 conflict, or a refusal
@@ -303,8 +306,39 @@ func containsExact(list []string, value string) bool {
 
 // nativeReplayKey namespaces the spent-token records apart from the state
 // nonces, the link tokens and the conflict stash. The token itself is never
-// stored, only its hash.
-func nativeReplayKey(idToken string) string { return "oauth-native-id-token:" + hashToken(idToken) }
+// stored, only a hash.
+//
+// The hash is of the signing input, header.payload as presented, and not of the
+// whole token. The signature segment can be spelled several ways that all
+// decode to the same bytes and all verify: base64url decoding ignores the
+// unused low bits of its last character (four of them for an RSA-2048
+// signature) and skips CR and LF. Keyed on the whole string, each spelling
+// would be a fresh token. The signing input cannot be re-spelled, because the
+// signature is computed over exactly those bytes; and RS256 (PKCS #1 v1.5) is
+// deterministic, so one signing input has one signature. Call it only on a
+// token verifyNativeIDToken accepted, which has exactly three segments.
+func nativeReplayKey(idToken string) string {
+	signingInput := idToken
+	if dot := strings.LastIndexByte(idToken, '.'); dot >= 0 {
+		signingInput = idToken[:dot]
+	}
+	return "oauth-native-id-token:" + hashToken(signingInput)
+}
+
+// nativeTokenSpent reads the spent-token record. Only the store's not-found and
+// expired answers mean "not spent": any other error means the store could not
+// say, and the sign-in fails closed rather than letting a replay through.
+func nativeTokenSpent(ctx context.Context, store PendingLinkStore, key string) (bool, error) {
+	_, err := store.Get(ctx, key)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, ErrPendingLinkNotFound), errors.Is(err, ErrPendingLinkExpired):
+		return false, nil
+	default:
+		return false, fmt.Errorf("auth: read the native spent-token record: %w", err)
+	}
+}
 
 // ── flow ─────────────────────────────────────────────────────────────────────
 
@@ -366,7 +400,11 @@ func (a *Auth) OAuthNative(ctx context.Context, in OAuthNativeInput) (OAuthNativ
 	// Spent once. The record outlives the token by nothing: once exp has
 	// passed, the token is refused on its own.
 	key := nativeReplayKey(idToken)
-	if _, err := wiring.PendingLinks.Get(ctx, key); err == nil {
+	spent, err := nativeTokenSpent(ctx, wiring.PendingLinks, key)
+	if err != nil {
+		return OAuthNativeResult{}, err
+	}
+	if spent {
 		return OAuthNativeResult{}, errOAuthIDTokenReplayed
 	}
 	ttl := time.Until(expiresAt)

@@ -1343,11 +1343,11 @@ func (m *MemoryPendingLinks) Get(_ context.Context, key string) (OAuthPendingMet
 	defer m.mu.Unlock()
 	entry, ok := m.entries[key]
 	if !ok {
-		return OAuthPendingMeta{}, errors.New("auth: pending link not found")
+		return OAuthPendingMeta{}, ErrPendingLinkNotFound
 	}
 	if !entry.expiresAt.IsZero() && m.now().After(entry.expiresAt) {
 		delete(m.entries, key)
-		return OAuthPendingMeta{}, errors.New("auth: pending link expired")
+		return OAuthPendingMeta{}, ErrPendingLinkExpired
 	}
 	return entry.meta, nil
 }
