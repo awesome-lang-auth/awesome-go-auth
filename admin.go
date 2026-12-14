@@ -432,6 +432,7 @@ type AdminOptions struct {
 	// that the address is then verified on that service's word: accepting an
 	// invitation marks the address verified (Service.AcceptInvitation).
 	RevealInvitationToken bool
+	DeleteUserRevokesProviderGrants bool
 }
 
 // AdminPath is AdminOptions.Path resolved: the configured value normalised the

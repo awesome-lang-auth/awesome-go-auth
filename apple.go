@@ -410,6 +410,8 @@ func oauthErrorSuffix(body []byte) string {
 // has a RevokeURL, but every native sign-in of that account came without an
 // authorizationCode, or every exchange failed (OAuthWiring.OnCodeExchangeError
 // said so at the time). The grant stays alive at the provider.
+var ErrLinkNotDeleted = errors.New("auth: the provider link could not be deleted")
+
 var ErrNoRevocationToken = errors.New("auth: no refresh token was kept for this provider account, so its grant could not be revoked")
 
 // keepRevocationToken exchanges a native sign-in's authorization code and

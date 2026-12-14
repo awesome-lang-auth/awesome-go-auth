@@ -320,6 +320,7 @@ type appleFixture struct {
 	apple     *fakeApple
 	auth      *Auth
 	links     *MemoryLinkedAccounts
+	pending   *MemoryPendingLinks
 	failures  []OAuthRevokeFailure
 	exchanges []OAuthCodeExchangeFailure
 	mu        sync.Mutex
@@ -327,7 +328,19 @@ type appleFixture struct {
 
 func newAppleFixture(t *testing.T, policy *OAuthProvisioning, extra ...OAuthProvider) *appleFixture {
 	t.Helper()
-	f := &appleFixture{apple: newFakeApple(t), links: NewMemoryLinkedAccounts()}
+	return newAppleFixtureWithLinks(t, policy, nil, extra...)
+}
+
+// newAppleFixtureWithLinks is newAppleFixture with the link store the wiring
+// sees wrapped by wrap (nil: the memory store itself), so a test can make one
+// of its methods fail. f.links stays the memory store underneath.
+func newAppleFixtureWithLinks(t *testing.T, policy *OAuthProvisioning, wrap func(*MemoryLinkedAccounts) LinkedAccountStore, extra ...OAuthProvider) *appleFixture {
+	t.Helper()
+	f := &appleFixture{apple: newFakeApple(t), links: NewMemoryLinkedAccounts(), pending: NewMemoryPendingLinks()}
+	var links LinkedAccountStore = f.links
+	if wrap != nil {
+		links = wrap(f.links)
+	}
 	providers := append([]OAuthProvider{f.apple.provider(t)}, extra...)
 	svc, err := NewOAuthServiceWithConfig(providers...)
 	if err != nil {
@@ -335,8 +348,8 @@ func newAppleFixture(t *testing.T, policy *OAuthProvisioning, extra ...OAuthProv
 	}
 	a, err := newTestAuth(WithOAuth(OAuthWiring{
 		Service:        svc,
-		LinkedAccounts: f.links,
-		PendingLinks:   NewMemoryPendingLinks(),
+		LinkedAccounts: links,
+		PendingLinks:   f.pending,
 		SiteURL:        "https://app.example.com",
 		TenantID:       "t1",
 		Provisioning:   policy,
