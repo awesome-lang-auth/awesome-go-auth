@@ -1066,6 +1066,44 @@ func openAPIPaths(prefix string) map[string]any {
 					HTTPErrOAuthUserNotProvisioned),
 			},
 		},
+		prefix + "/oauth/{provider}/native": map[string]any{
+			"post": map[string]any{
+				"summary": "Sign in with a provider id token from a native app",
+				"description": "Takes the provider's OpenID Connect id token, as the platform's own sign-in SDK returned it, and the raw nonce " +
+					"whose SHA-256 (lowercase hex) the app handed the provider. The token must be RS256 under a key the provider publishes, " +
+					"from one of its issuers, for one of the provider's `NativeAudiences`, unexpired, carrying `sub` and that nonce; it is " +
+					"accepted once. The account is then resolved as the callback resolves it, under the same `OAuthProvisioning`: an address " +
+					"another account holds is `409 " + CodeOAuthAccountConflict + "` with `provider` and `email` under the default `conflict` " +
+					"policy, stashed for `/link-request`. Answers like `POST /login`: a session (cookies, or top-level tokens under " +
+					"`X-Auth-Strategy: bearer`) or the second-factor challenge. A provider without `NativeAudiences` is not configured (404).",
+				"operationId": "oauthNative",
+				"tags":        []string{"OAuth"},
+				"parameters": []map[string]any{
+					{"name": "provider", "in": "path", "required": true, "schema": str},
+					param("AuthStrategy"),
+				},
+				"requestBody": body(inline([]string{"idToken", "nonce"}, map[string]any{
+					"idToken": map[string]any{"type": "string", "description": "The provider's OpenID Connect id token."},
+					"nonce":   map[string]any{"type": "string", "minLength": minNativeNonceLength, "maxLength": maxNativeNonceLength, "description": "The raw nonce; the token's nonce claim is its SHA-256 in lowercase hex."},
+				})),
+				"responses": func() map[string]any {
+					out := respond(http.StatusOK, "Session issued, or a second-factor challenge (`requiresTwoFactor`)",
+						map[string]any{"oneOf": []any{schema("AuthResult"), schema("TwoFactorChallenge")}},
+						HTTPErrInvalidBody, HTTPErrBodyTooLarge, HTTPErrIDTokenRequired, HTTPErrNonceRequired,
+						HTTPErrOAuthIDTokenInvalid, HTTPErrOAuthNonceMismatch, HTTPErrOAuthIDTokenReplayed,
+						HTTPErrOAuthEmailNotVerified, HTTPErrOAuthEmailDomainNotAllowed, HTTPErrOAuthUserNotProvisioned,
+						HTTPErrCSRFInvalid, HTTPErrNotImplemented, HTTPErrOAuthProviderUnavailable)
+					out[strconv.Itoa(http.StatusConflict)] = map[string]any{
+						"description": "An account with this email already exists (`" + CodeOAuthAccountConflict + "`): link it through `/link-request`",
+						"content": jsonContent(inline([]string{"error", "code", "provider"}, map[string]any{
+							"error": str, "code": str, "provider": str, "email": str,
+						})),
+					}
+					out[strconv.Itoa(http.StatusNotFound)] = map[string]any{"description": "The provider is not configured for native sign-in", "content": jsonContent(schema("Error"))}
+					return out
+				}(),
+			},
+		},
 		prefix + "/linked-accounts": map[string]any{
 			"get": map[string]any{
 				"summary":     "List the caller's linked OAuth accounts",

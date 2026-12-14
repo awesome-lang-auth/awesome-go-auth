@@ -694,6 +694,34 @@ func CompatibilityNotes() APICompatibilityNotes {
 				}},
 			},
 			{
+				ID:    "oauth-native-id-token-sign-in",
+				Title: "A native app signs in with the provider's id token (`POST /oauth/{provider}/native`)",
+				Surface: "`POST <prefix>/oauth/{provider}/native`; `OAuthProvider.NativeAudiences`, `NativeIssuers`, " +
+					"`NativeJWKSURL`; `Auth.OAuthNative`",
+				Behaviour: "Takes `{\"idToken\",\"nonce\"}`: the provider's OpenID Connect id token from the platform's own " +
+					"sign-in SDK and the raw nonce whose SHA-256, in lowercase hex, the app gave the provider. The token must be " +
+					"RS256 under a key the provider's JWKS publishes (an unknown kid refetches once, rate-limited), carry an `iss` " +
+					"in `NativeIssuers`, an `aud` naming one of `NativeAudiences` (and, with several audiences, such an `azp`), " +
+					"an `exp` in the future, no `iat` in the future, a `sub`, and that nonce; every refusal of the token is " +
+					"`401 OAUTH_ID_TOKEN_INVALID`, a nonce that does not match is `401 OAUTH_NONCE_MISMATCH`, and a token " +
+					"already exchanged is `401 OAUTH_ID_TOKEN_REPLAYED` (its hash is kept in the `PendingLinkStore` until " +
+					"its `exp`, keyed on the signing input so that a re-spelled signature is the same token; the check is a read " +
+					"then a write, so two presentations racing each other can both pass, a read that fails is a `500`, and " +
+					"a token is spent before the account is resolved, so after a conflict the app asks the provider for a " +
+					"new one). The account is then resolved exactly as the callback resolves it, under the same " +
+					"`OAuthProvisioning`; the account conflict is `409 OAUTH_ACCOUNT_CONFLICT` with `provider` and `email`, " +
+					"stashed for `/link-request`, instead of the callback's redirect. The answer is `POST /login`'s: a session " +
+					"(`amr [\"oauth\"]`), or the second-factor challenge. A provider without `NativeAudiences` answers the " +
+					"404 \"not configured\" stub; without both linking stores the route answers `501`; keys the provider " +
+					"does not serve are `503 OAUTH_PROVIDER_UNAVAILABLE`. The google preset carries Google's issuers and keys.",
+				Reference: "Has social login only as the browser redirect: `GET /oauth/{provider}` and its callback, which sets " +
+					"cookies and redirects, so a native app receives no bearer pair and an id token has nowhere to go.",
+				Citations: []string{"generic-oauth.strategy.ts:39-78", "auth.router.ts:1346-1355"},
+				Why: "A native app signs the person in with the platform SDK (Google Sign-In, Sign in with Apple), which " +
+					"returns an id token rather than redirecting a browser; without an exchange route such an app needs a " +
+					"WebView or a custom URL scheme to get a session, and gets cookies it cannot use.",
+			},
+			{
 				ID:    "changing-a-second-factor-asks-for-a-recent-one",
 				Title: "Changing an account's second factor asks for a recent one",
 				Surface: "`POST <prefix>/2fa/setup` and `POST <prefix>/2fa/verify-setup` with an access token, " +

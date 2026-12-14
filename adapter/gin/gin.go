@@ -189,6 +189,7 @@ func (ad *Adapter) Mount(group gin.IRoutes) {
 	// create somewhere for the adapters to drift.
 	group.GET(prefix+"/oauth/:provider", serveHTTP(h.OAuthAuthorizeHandler()))
 	group.GET(prefix+"/oauth/:provider/callback", serveHTTP(h.OAuthCallbackHandler()))
+	group.POST(prefix+"/oauth/:provider/native", serveHTTP(h.OAuthNativeHandler()))
 	group.GET(prefix+"/linked-accounts", serveHTTP(h.LinkedAccountsHandler()))
 	// The unlink route is registered as a catch-all, not as two path parameters.
 	// Gin matches on the UNESCAPED path, so a providerAccountId containing %2F —

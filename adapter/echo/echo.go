@@ -175,6 +175,7 @@ func (ad *Adapter) Mount(group *echo.Group) {
 	// would only create somewhere for the adapters to drift.
 	group.GET(prefix+"/oauth/:provider", serveHTTP(h.OAuthAuthorizeHandler()))
 	group.GET(prefix+"/oauth/:provider/callback", serveHTTP(h.OAuthCallbackHandler()))
+	group.POST(prefix+"/oauth/:provider/native", serveHTTP(h.OAuthNativeHandler()))
 	group.GET(prefix+"/linked-accounts", serveHTTP(h.LinkedAccountsHandler()))
 	group.DELETE(prefix+"/linked-accounts/:provider/:providerAccountId", serveHTTP(h.UnlinkAccountHandler()))
 	group.POST(prefix+"/link-request", serveHTTP(h.LinkRequestHandler()))

@@ -115,6 +115,7 @@ func MountWithConfig(r chi.Router, a *auth.Auth, cfg auth.HTTPConfig) {
 	// r.Method rather than r.With(...).MethodFunc.
 	r.Method(http.MethodGet, prefix+"/oauth/{provider}", h.OAuthAuthorizeHandler())
 	r.Method(http.MethodGet, prefix+"/oauth/{provider}/callback", h.OAuthCallbackHandler())
+	r.Method(http.MethodPost, prefix+"/oauth/{provider}/native", h.OAuthNativeHandler())
 	r.Method(http.MethodGet, prefix+"/linked-accounts", h.LinkedAccountsHandler())
 	r.Method(http.MethodDelete, prefix+"/linked-accounts/{provider}/{providerAccountId}", h.UnlinkAccountHandler())
 	r.Method(http.MethodPost, prefix+"/link-request", h.LinkRequestHandler())

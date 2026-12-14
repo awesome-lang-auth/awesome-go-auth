@@ -205,6 +205,19 @@ func OAuthHTTPError(err error) HTTPError {
 		return HTTPErrOAuthEmailDomainNotAllowed
 	case errors.Is(err, errOAuthUserNotProvisioned):
 		return HTTPErrOAuthUserNotProvisioned
+	// The native route's refusals (oauth_native.go).
+	case errors.Is(err, errIDTokenRequired):
+		return HTTPErrIDTokenRequired
+	case errors.Is(err, errNonceRequired):
+		return HTTPErrNonceRequired
+	case errors.Is(err, errOAuthIDTokenInvalid):
+		return HTTPErrOAuthIDTokenInvalid
+	case errors.Is(err, errOAuthNonceMismatch):
+		return HTTPErrOAuthNonceMismatch
+	case errors.Is(err, errOAuthIDTokenReplayed):
+		return HTTPErrOAuthIDTokenReplayed
+	case errors.Is(err, errOAuthProviderUnavailable):
+		return HTTPErrOAuthProviderUnavailable
 	default:
 		return HTTPErrorFor(err)
 	}
@@ -1330,11 +1343,11 @@ func (m *MemoryPendingLinks) Get(_ context.Context, key string) (OAuthPendingMet
 	defer m.mu.Unlock()
 	entry, ok := m.entries[key]
 	if !ok {
-		return OAuthPendingMeta{}, errors.New("auth: pending link not found")
+		return OAuthPendingMeta{}, ErrPendingLinkNotFound
 	}
 	if !entry.expiresAt.IsZero() && m.now().After(entry.expiresAt) {
 		delete(m.entries, key)
-		return OAuthPendingMeta{}, errors.New("auth: pending link expired")
+		return OAuthPendingMeta{}, ErrPendingLinkExpired
 	}
 	return entry.meta, nil
 }

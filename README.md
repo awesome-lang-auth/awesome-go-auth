@@ -148,6 +148,32 @@ security. See the deviation `changing-a-second-factor-asks-for-a-recent-one`.
 A session opened by `IssueTokensForUser` or the IdP code exchange carries no
 `amr` and never steps up, so such a check refuses it.
 
+## Native sign-in with a provider id token
+
+A native app that signs the person in with the platform SDK (Google Sign-In on
+Android, iOS or the web) exchanges the provider's id token for this
+deployment's session at `POST <prefix>/oauth/{provider}/native`. Turn it on per
+provider by naming the client ids its tokens may be issued to; the google
+preset already carries Google's issuers and keys:
+
+```go
+google := auth.GoogleProvider(webClientID, webClientSecret, callbackURL)
+google.NativeAudiences = []string{webClientID, androidClientID, iosClientID}
+oauth := auth.NewOAuthService(google)
+// WithOAuth(auth.OAuthWiring{Service: oauth, LinkedAccounts: ..., PendingLinks: ...})
+```
+
+The app generates a random raw nonce, gives the provider its SHA-256 in
+lowercase hex, and posts `{"idToken":"…","nonce":"<raw nonce>"}` with
+`X-Auth-Strategy: bearer`. The answer is `POST /login`'s: the bearer pair, or
+the second-factor challenge. The token must verify against the provider's JWKS
+(`iss`, `aud`, `exp`, `sub`, the nonce) and is accepted once; the account is
+resolved under the same `OAuthProvisioning` as the redirect callback, so an
+address another account holds is `409 OAUTH_ACCOUNT_CONFLICT` with `provider`
+and `email` under the default policy, and the app continues with
+`/link-request`. Both linking stores are required. See the deviation
+`oauth-native-id-token-sign-in`.
+
 ## HTTP wire conventions
 
 The HTTP surface follows the `awesome-node-auth` contract the family clients
@@ -758,6 +784,45 @@ revision the whole contract was extracted from.
   stolen one and can complete a fresh sign-in gets a session bound to the factor
   they set. This library has no verified-phone flag: the bound number is the one
   on the account when the session opened.
+
+### A native app signs in with the provider's id token (`POST /oauth/{provider}/native`)
+
+`oauth-native-id-token-sign-in`
+
+- **Surface**: `POST <prefix>/oauth/{provider}/native`;
+  `OAuthProvider.NativeAudiences`, `NativeIssuers`, `NativeJWKSURL`;
+  `Auth.OAuthNative`.
+- **This port**: Takes `{"idToken","nonce"}`: the provider's OpenID Connect id
+  token from the platform's own sign-in SDK and the raw nonce whose SHA-256, in
+  lowercase hex, the app gave the provider. The token must be RS256 under a key
+  the provider's JWKS publishes (an unknown kid refetches once, rate-limited),
+  carry an `iss` in `NativeIssuers`, an `aud` naming one of `NativeAudiences`
+  (and, with several audiences, such an `azp`), an `exp` in the future, no `iat`
+  in the future, a `sub`, and that nonce; every refusal of the token is
+  `401 OAUTH_ID_TOKEN_INVALID`, a nonce that does not match is
+  `401 OAUTH_NONCE_MISMATCH`, and a token already exchanged is
+  `401 OAUTH_ID_TOKEN_REPLAYED` (its hash is kept in the `PendingLinkStore`
+  until its `exp`, keyed on the signing input so that a re-spelled signature is
+  the same token; the check is a read then a write, so two presentations racing
+  each other can both pass, a read that fails is a `500`, and a token is spent
+  before the account is resolved, so after a conflict the app asks the provider
+  for a new one). The account is then resolved exactly as the callback resolves
+  it, under the same `OAuthProvisioning`; the account conflict is
+  `409 OAUTH_ACCOUNT_CONFLICT` with `provider` and `email`, stashed for
+  `/link-request`, instead of the callback's redirect. The answer is
+  `POST /login`'s: a session (`amr ["oauth"]`), or the second-factor challenge.
+  A provider without `NativeAudiences` answers the 404 "not configured" stub;
+  without both linking stores the route answers `501`; keys the provider does
+  not serve are `503 OAUTH_PROVIDER_UNAVAILABLE`. The google preset carries
+  Google's issuers and keys.
+- **The reference**: Has social login only as the browser redirect:
+  `GET /oauth/{provider}` and its callback, which sets cookies and redirects, so
+  a native app receives no bearer pair and an id token has nowhere to go
+  (`generic-oauth.strategy.ts:39-78`, `auth.router.ts:1346-1355`).
+- **Why**: A native app signs the person in with the platform SDK (Google
+  Sign-In, Sign in with Apple), which returns an id token rather than
+  redirecting a browser; without an exchange route such an app needs a WebView
+  or a custom URL scheme to get a session, and gets cookies it cannot use.
 
 ### Changing an account's second factor asks for a recent one
 

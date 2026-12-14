@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -35,6 +36,7 @@ func RunOAuthLinking(t *testing.T, mount Mounter) {
 	t.Run("LinkRequest", func(t *testing.T) { testLinkRequest(t, mount) })
 	t.Run("LinkVerify", func(t *testing.T) { testLinkVerify(t, mount) })
 	t.Run("LinkSecondFactor", func(t *testing.T) { testLinkSecondFactor(t, mount) })
+	t.Run("OAuthNative", func(t *testing.T) { testOAuthNative(t, mount) })
 }
 
 // ── fixture ──────────────────────────────────────────────────────────────────
@@ -150,6 +152,18 @@ func (s expiringPendingLinks) Save(ctx context.Context, key string, meta auth.OA
 	return s.MemoryPendingLinks.Save(ctx, key, meta, 0)
 }
 
+// unreadableNativePendingLinks fails every read of a native spent-token record
+// with an error that is neither not-found nor expired: the store could not say
+// whether the token was spent.
+type unreadableNativePendingLinks struct{ *auth.MemoryPendingLinks }
+
+func (s unreadableNativePendingLinks) Get(ctx context.Context, key string) (auth.OAuthPendingMeta, error) {
+	if strings.HasPrefix(key, "oauth-native-id-token:") {
+		return auth.OAuthPendingMeta{}, errors.New("pending store: throttled")
+	}
+	return s.MemoryPendingLinks.Get(ctx, key)
+}
+
 // oauthFixture is an Env with the OAuth wiring attached.
 type oauthFixture struct {
 	*Env
@@ -197,6 +211,12 @@ type fixtureOptions struct {
 	enrolOnLogin bool
 	// linkSecondFactor turns on auth.WithLinkSecondFactor.
 	linkSecondFactor bool
+	// native gives the provider native terms pointing at this fake issuer,
+	// which turns POST <prefix>/oauth/{provider}/native on for it.
+	native *fakeIDTokenIssuer
+	// unreadableNativeRecords swaps in a stash whose reads of the native
+	// route's spent-token records fail, as a throttled table does.
+	unreadableNativeRecords bool
 }
 
 const fixtureSiteURL = "https://app.example.com"
@@ -214,18 +234,24 @@ func newOAuthFixture(t *testing.T, mount Mounter, opts fixtureOptions) *oauthFix
 	if opts.siteURL != "" {
 		siteURL = opts.siteURL
 	}
+	acme := auth.OAuthProvider{
+		Name:         testProvider,
+		ClientID:     "test-client-id",
+		ClientSecret: "test-client-secret",
+		RedirectURL:  "https://api.example.com/auth/oauth/acme/callback",
+		AuthURL:      "https://provider.example.com/authorize",
+		TokenURL:     provider.server.URL + "/token",
+		UserInfoURL:  provider.server.URL + "/userinfo",
+		Scopes:       []string{"openid", "email"},
+		ProfileMap:   opts.profileMap,
+	}
+	if opts.native != nil {
+		acme.NativeAudiences = []string{nativeAudience}
+		acme.NativeIssuers = []string{nativeIssuer}
+		acme.NativeJWKSURL = opts.native.jwksURL()
+	}
 	wiring := auth.OAuthWiring{
-		Service: auth.NewOAuthService(auth.OAuthProvider{
-			Name:         testProvider,
-			ClientID:     "test-client-id",
-			ClientSecret: "test-client-secret",
-			RedirectURL:  "https://api.example.com/auth/oauth/acme/callback",
-			AuthURL:      "https://provider.example.com/authorize",
-			TokenURL:     provider.server.URL + "/token",
-			UserInfoURL:  provider.server.URL + "/userinfo",
-			Scopes:       []string{"openid", "email"},
-			ProfileMap:   opts.profileMap,
-		}),
+		Service:        auth.NewOAuthService(acme),
 		LinkedAccounts: fixture.links,
 		PendingLinks:   fixture.pending,
 		AllowedOrigins: opts.allowed,
@@ -249,6 +275,9 @@ func newOAuthFixture(t *testing.T, mount Mounter, opts fixtureOptions) *oauthFix
 	}
 	if opts.expiringPending {
 		wiring.PendingLinks = expiringPendingLinks{MemoryPendingLinks: fixture.pending}
+	}
+	if opts.unreadableNativeRecords {
+		wiring.PendingLinks = unreadableNativePendingLinks{MemoryPendingLinks: fixture.pending}
 	}
 	options := []auth.Option{auth.WithUserStore(fixture.users), auth.WithOAuth(wiring)}
 	if opts.require2FA {

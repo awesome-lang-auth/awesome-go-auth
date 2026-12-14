@@ -148,6 +148,7 @@ func (a *Adapter) Mount(mux *http.ServeMux) {
 	// OAuth and account linking; handlers in oauth.go.
 	mux.Handle("GET "+prefix+"/oauth/{provider}", a.OAuthAuthorizeHandler())
 	mux.Handle("GET "+prefix+"/oauth/{provider}/callback", a.OAuthCallbackHandler())
+	mux.Handle("POST "+prefix+"/oauth/{provider}/native", a.OAuthNativeHandler())
 	mux.Handle("GET "+prefix+"/linked-accounts", a.LinkedAccountsHandler())
 	mux.Handle("DELETE "+prefix+"/linked-accounts/{provider}/{providerAccountId}", a.UnlinkAccountHandler())
 	mux.Handle("POST "+prefix+"/link-request", a.LinkRequestHandler())
