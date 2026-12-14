@@ -3,44 +3,475 @@ package auth
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
 	"time"
+	"unicode"
 )
 
-// STUB (fail-first commit): the Sign in with Apple preset. Replaced by the
-// implementation in the next commit.
+// This file is Sign in with Apple: the apple provider preset, the ES256 client
+// secret Apple authenticates a client with, the exchange of the authorization
+// code a native sign-in may carry, and the revocation of the grant when the
+// account is deleted. The reference has no Apple strategy; the deviation is
+// registered as sign-in-with-apple-preset (compatibility.go).
+//
+// Apple's REST API (developer.apple.com, "Sign in with Apple REST API"):
+//
+//   - GET  https://appleid.apple.com/auth/keys    the JWKS its id tokens are
+//     signed with (RS256);
+//   - POST https://appleid.apple.com/auth/token   form client_id,
+//     client_secret, code, grant_type=authorization_code, and redirect_uri
+//     only when the authorization request carried one; answers access_token,
+//     refresh_token and id_token;
+//   - POST https://appleid.apple.com/auth/revoke  form client_id,
+//     client_secret, token, token_type_hint (refresh_token or access_token);
+//     answers 200 with no body, also for a token that was already invalid.
+//
+// The client secret is a JWT signed ES256 with the developer's .p8 key: header
+// alg ES256 and kid the key id; claims iss the team id, iat, exp at most
+// 15777000 seconds (six months) later, aud https://appleid.apple.com and sub the
+// client id — the App ID (bundle id) for a native app, the Services ID for the
+// web. The client id of a code exchange and of a revocation must be the one the
+// user's authorization was made with, which for a native sign-in is the
+// verified id token's aud.
+//
+// What is deliberately not here yet: the browser redirect. Apple answers an
+// authorization that asks for name or email with response_mode=form_post — an
+// HTTP POST to the callback — and the callback is GET only, so the preset has
+// no AuthURL and GET /oauth/apple answers "not configured". The web signs in
+// through the native route instead: Sign in with Apple JS in popup mode hands
+// the page the same id token and code an app gets.
 
+// AppleIssuer is the iss of every Apple id token.
+const AppleIssuer = "https://appleid.apple.com"
+
+// Apple's REST endpoints.
 const (
-	AppleIssuer             = "https://appleid.apple.com"
-	AppleClientSecretMaxTTL = 15777000 * time.Second
+	appleJWKSURL   = "https://appleid.apple.com/auth/keys"
+	appleTokenURL  = "https://appleid.apple.com/auth/token"
+	appleRevokeURL = "https://appleid.apple.com/auth/revoke"
+	// appleAudience is the aud of a client secret.
+	appleAudience = "https://appleid.apple.com"
+	// applePrivateRelayDomain is the domain of "Hide My Email" relay
+	// addresses.
+	applePrivateRelayDomain = "privaterelay.appleid.com"
 )
 
+// AppleClientSecretMaxTTL is the longest lifetime Apple accepts for a client
+// secret: 15777000 seconds, six months.
+const AppleClientSecretMaxTTL = 15777000 * time.Second
+
+// DefaultAppleClientSecretTTL is the lifetime of a minted client secret when
+// AppleClientSecret.TTL is zero. A secret is minted per request — signing is
+// cheap and nothing has to be cached or rotated — so it only has to outlive
+// the request it is sent with.
+const DefaultAppleClientSecretTTL = 5 * time.Minute
+
+// AppleClientSecret mints the ES256 client secrets Apple's token and revoke
+// endpoints authenticate a client with. Build it with NewAppleClientSecret.
 type AppleClientSecret struct {
+	// TeamID is the 10-character Apple Developer Team ID, the secret's iss.
 	TeamID string
-	KeyID  string
-	TTL    time.Duration
-	key    *ecdsa.PrivateKey
-	now    func() time.Time
+	// KeyID is the 10-character id of the Sign in with Apple key, the
+	// secret's kid.
+	KeyID string
+	// TTL is how long a minted secret is valid. Zero means
+	// DefaultAppleClientSecretTTL; more than AppleClientSecretMaxTTL is
+	// refused at Mint, because Apple refuses it.
+	TTL time.Duration
+
+	key *ecdsa.PrivateKey
+	now func() time.Time
 }
 
+// NewAppleClientSecret parses the .p8 key Apple issues — a PEM "PRIVATE KEY"
+// block holding a PKCS #8 P-256 key — and returns a minter for it. No error
+// carries any part of the key.
 func NewAppleClientSecret(teamID, keyID string, privateKeyPEM []byte) (*AppleClientSecret, error) {
-	return nil, errors.New("not implemented")
+	teamID, keyID = strings.TrimSpace(teamID), strings.TrimSpace(keyID)
+	if teamID == "" {
+		return nil, errors.New("auth: apple client secret: the team id is empty")
+	}
+	if keyID == "" {
+		return nil, errors.New("auth: apple client secret: the key id is empty")
+	}
+	block, _ := pem.Decode(privateKeyPEM)
+	if block == nil || block.Type != "PRIVATE KEY" {
+		return nil, errors.New("auth: apple client secret: the key is not a PEM \"PRIVATE KEY\" block (the .p8 file Apple issues)")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, errors.New("auth: apple client secret: the key is not a valid PKCS #8 private key")
+	}
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if !ok || key.Curve != elliptic.P256() {
+		return nil, errors.New("auth: apple client secret: the key is not a P-256 EC key")
+	}
+	return &AppleClientSecret{TeamID: teamID, KeyID: keyID, key: key, now: time.Now}, nil
 }
 
+// Mint returns a client secret for the given client id: the bundle id for a
+// native app's authorization, the Services ID for the web's.
 func (s *AppleClientSecret) Mint(clientID string) (string, error) {
-	return "", errors.New("not implemented")
+	if s == nil || s.key == nil {
+		return "", errors.New("auth: apple client secret: no key (build it with NewAppleClientSecret)")
+	}
+	clientID = strings.TrimSpace(clientID)
+	if clientID == "" {
+		return "", errors.New("auth: apple client secret: the client id is empty")
+	}
+	ttl := s.TTL
+	if ttl == 0 {
+		ttl = DefaultAppleClientSecretTTL
+	}
+	if ttl < 0 || ttl > AppleClientSecretMaxTTL {
+		return "", fmt.Errorf("auth: apple client secret: lifetime %v is outside (0, %v]", ttl, AppleClientSecretMaxTTL)
+	}
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	issued := now()
+	header, err := json.Marshal(map[string]string{"alg": "ES256", "kid": s.KeyID})
+	if err != nil {
+		return "", err
+	}
+	claims, err := json.Marshal(map[string]any{
+		"iss": s.TeamID,
+		"iat": issued.Unix(),
+		"exp": issued.Add(ttl).Unix(),
+		"aud": appleAudience,
+		"sub": clientID,
+	})
+	if err != nil {
+		return "", err
+	}
+	signingInput := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	digest := sha256.Sum256([]byte(signingInput))
+	r, sv, err := ecdsa.Sign(rand.Reader, s.key, digest[:])
+	if err != nil {
+		return "", fmt.Errorf("auth: apple client secret: sign: %w", err)
+	}
+	// JWS ES256 is the raw 64-byte r||s (RFC 7518 §3.4), not the ASN.1 DER
+	// that ecdsa.SignASN1 would produce.
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	sv.FillBytes(sig[32:])
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
+// ClientSecretFunc adapts Mint to OAuthProvider.ClientSecretFunc.
 func (s *AppleClientSecret) ClientSecretFunc() func(ctx context.Context, clientID string) (string, error) {
+	return func(_ context.Context, clientID string) (string, error) { return s.Mint(clientID) }
+}
+
+// AppleProvider builds the Sign in with Apple provider. clientID is the
+// Services ID (the web's client id) and redirectURL the return URL registered
+// for it; both are used only by a code exchange made under the Services ID.
+// secret mints the client secrets; with nil, the id-token sign-in still works
+// but the code exchange and the revocation fail.
+//
+// Native sign-in stays off until the deployment names NativeAudiences: the
+// app's bundle id, and the Services ID when the web signs in with Sign in with
+// Apple JS. The preset carries Apple's issuer, keys, token and revocation
+// endpoints, so nothing else is needed. It has no AuthURL: see the file
+// comment for why the browser redirect is not offered yet.
+func AppleProvider(clientID, redirectURL string, secret *AppleClientSecret) OAuthProvider {
+	p := OAuthProvider{
+		Name:          "apple",
+		ClientID:      clientID,
+		RedirectURL:   redirectURL,
+		TokenURL:      appleTokenURL,
+		RevokeURL:     appleRevokeURL,
+		Scopes:        []string{"name", "email"},
+		NativeIssuers: []string{AppleIssuer},
+		NativeJWKSURL: appleJWKSURL,
+	}
+	if secret != nil {
+		p.ClientSecretFunc = secret.ClientSecretFunc()
+	}
+	return p
+}
+
+// clientSecretFor is the secret a request to the provider's token or revoke
+// endpoint authenticates clientID with: minted when the provider mints them,
+// the static ClientSecret otherwise.
+func (p OAuthProvider) clientSecretFor(ctx context.Context, clientID string) (string, error) {
+	if p.ClientSecretFunc != nil {
+		return p.ClientSecretFunc(ctx, clientID)
+	}
+	return p.ClientSecret, nil
+}
+
+// isPrivateEmail reads is_private_email (a boolean or its string, as Apple
+// sends either), and for an Apple token without the claim recognises a relay
+// address by its domain.
+func isPrivateEmail(claims map[string]any, email string) bool {
+	if b := claimBool(claims["is_private_email"]); b != nil {
+		return *b
+	}
+	iss, _ := claims["iss"].(string)
+	return iss == AppleIssuer && strings.HasSuffix(strings.ToLower(email), "@"+applePrivateRelayDomain)
+}
+
+// maxNativeNameLength bounds each name part a native sign-in may carry, in
+// runes. The value is what the person typed into Apple's sheet.
+const maxNativeNameLength = 100
+
+// cleanNativeName trims a name part, drops control and format characters and
+// cuts it to maxNativeNameLength runes. It is stored, never interpreted, but a
+// NUL or a bidi override has no business in a name.
+func cleanNativeName(raw string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range strings.TrimSpace(raw) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		if n == maxNativeNameLength {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// nativeClientID is the client a verified id token was issued to: its aud,
+// or, for a token naming several audiences, its azp (audienceAccepted has
+// already required azp to be an accepted client then).
+func nativeClientID(claims map[string]any) string {
+	if aud, ok := claims["aud"].(string); ok {
+		return aud
+	}
+	azp, _ := claims["azp"].(string)
+	return azp
+}
+
+// maxAuthorizationCodeLength bounds the code before it is sent anywhere.
+// Apple's codes are well under 100 characters.
+const maxAuthorizationCodeLength = 1024
+
+// exchangeNativeCode trades a native sign-in's authorization code for the
+// provider's refresh token, under the client the id token was issued to. The
+// id token the token endpoint answers with must verify under the provider's
+// keys and name the same subject and client: a code issued to somebody else's
+// sign-in must never put their grant on this account.
+func (s *OAuthService) exchangeNativeCode(ctx context.Context, p OAuthProvider, clientID, subject, code string) (string, error) {
+	if p.TokenURL == "" {
+		return "", errors.New("auth: oauth provider has no token endpoint")
+	}
+	if len(code) > maxAuthorizationCodeLength {
+		return "", errors.New("auth: authorization code too long")
+	}
+	secret, err := p.clientSecretFor(ctx, clientID)
+	if err != nil {
+		return "", fmt.Errorf("auth: client secret: %w", err)
+	}
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("code", code)
+	form.Set("client_id", clientID)
+	form.Set("client_secret", secret)
+	// Apple wants redirect_uri only when the authorization request carried
+	// one. An app's authorization (bundle id) has none; the web's, made under
+	// the Services ID with Sign in with Apple JS, carries the registered one.
+	if clientID == p.ClientID && p.RedirectURL != "" {
+		form.Set("redirect_uri", p.RedirectURL)
+	}
+	body, status, err := s.postForm(ctx, p.TokenURL, form)
+	if err != nil {
+		return "", err
+	}
+	if status >= 400 {
+		return "", fmt.Errorf("auth: token endpoint answered %d%s", status, oauthErrorSuffix(body))
+	}
+	var tok struct {
+		RefreshToken string `json:"refresh_token"`
+		IDToken      string `json:"id_token"`
+	}
+	if err := json.Unmarshal(body, &tok); err != nil {
+		return "", errors.New("auth: token endpoint answered something that is not JSON")
+	}
+	if tok.RefreshToken == "" || tok.IDToken == "" {
+		return "", errors.New("auth: token endpoint answered no refresh token or no id token")
+	}
+	claims, err := VerifyRS256(ctx, tok.IDToken, s.nativeKeys[p.Name], "")
+	if err != nil {
+		return "", fmt.Errorf("auth: the code's id token: %w", err)
+	}
+	if iss, _ := claims["iss"].(string); !containsExact(p.NativeIssuers, iss) {
+		return "", errors.New("auth: the code's id token has a foreign issuer")
+	}
+	if !audienceAccepted(claims, []string{clientID}) {
+		return "", errors.New("auth: the code's id token was issued to another client")
+	}
+	if sub, _ := claims["sub"].(string); sub != subject {
+		return "", errors.New("auth: the code was issued for another subject")
+	}
+	return tok.RefreshToken, nil
+}
+
+// RevokeToken revokes a provider token at the provider's RevokeURL, as
+// Auth.DeleteAccount does for a kept refresh token: client_id, the client
+// secret for that client, the token and token_type_hint=refresh_token. A
+// provider's 200 is success, including Apple's answer for a token that was
+// already invalid. An embedder that erases accounts some other way calls it
+// directly. No error carries the token.
+func (s *OAuthService) RevokeToken(ctx context.Context, providerName, clientID, token string) error {
+	if s == nil {
+		return errors.New("auth: no oauth service")
+	}
+	p, ok := s.providers[providerName]
+	if !ok {
+		return fmt.Errorf("auth: unknown oauth provider %q", providerName)
+	}
+	if p.RevokeURL == "" {
+		return fmt.Errorf("auth: oauth provider %q has no revocation endpoint", providerName)
+	}
+	if token == "" {
+		return errors.New("auth: no token to revoke")
+	}
+	if clientID == "" {
+		clientID = p.ClientID
+	}
+	secret, err := p.clientSecretFor(ctx, clientID)
+	if err != nil {
+		return fmt.Errorf("auth: client secret: %w", err)
+	}
+	form := url.Values{}
+	form.Set("client_id", clientID)
+	form.Set("client_secret", secret)
+	form.Set("token", token)
+	form.Set("token_type_hint", "refresh_token")
+	body, status, err := s.postForm(ctx, p.RevokeURL, form)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("auth: revocation endpoint of %q answered %d%s", providerName, status, oauthErrorSuffix(body))
+	}
 	return nil
 }
 
-func AppleProvider(clientID, redirectURL string, secret *AppleClientSecret) OAuthProvider {
-	return OAuthProvider{Name: "apple", ClientID: clientID, RedirectURL: redirectURL}
+// postForm sends a form to a provider endpoint and returns at most 64 KiB of
+// the answer. Transport errors name the endpoint's host only.
+func (s *OAuthService) postForm(ctx context.Context, endpoint string, form url.Values) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, 0, errors.New("auth: bad provider endpoint")
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("auth: %s unreachable", req.URL.Host)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return nil, 0, fmt.Errorf("auth: read the answer of %s", req.URL.Host)
+	}
+	return body, resp.StatusCode, nil
 }
 
-func (s *OAuthService) RevokeToken(ctx context.Context, providerName, clientID, token string) error {
-	return errors.New("not implemented")
+// oauthErrorSuffix renders an OAuth error body's error code, which is safe to
+// log, and nothing else of it.
+func oauthErrorSuffix(body []byte) string {
+	var e struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(body, &e) != nil || e.Error == "" || len(e.Error) > 64 {
+		return ""
+	}
+	for _, r := range e.Error {
+		if !(r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			return ""
+		}
+	}
+	return " (" + e.Error + ")"
 }
 
-const maxNativeNameLength = 100
+// ── the native route's refresh token, and the revocation ─────────────────────
+
+// keepRevocationToken exchanges a native sign-in's authorization code and
+// writes the refresh token onto the provider account's link. Every failure is
+// swallowed into false: the id token has already proved who signed in.
+func (a *Auth) keepRevocationToken(ctx context.Context, wiring *OAuthWiring, p OAuthProvider, info OAuthUserInfo, userID, code string) bool {
+	if p.RevokeURL == "" || strings.TrimSpace(code) == "" {
+		return false
+	}
+	clientID := nativeClientID(info.Raw)
+	refresh, err := wiring.Service.exchangeNativeCode(ctx, p, clientID, info.ProviderID, strings.TrimSpace(code))
+	if err != nil {
+		return false
+	}
+	link, err := wiring.LinkedAccounts.FindByProvider(ctx, p.Name, info.ProviderID)
+	if err != nil || link.UserID != userID {
+		return false
+	}
+	link.RevocationToken = refresh
+	link.RevocationClientID = clientID
+	return wiring.LinkedAccounts.Save(ctx, link) == nil
+}
+
+// DeleteAccount deletes the account (Service.DeleteAccount) and then, when
+// OAuth is wired with a LinkedAccountStore, takes the account's provider links
+// with it: each link that kept a refresh token for a provider with a RevokeURL
+// is revoked there once, and every link is deleted, so the provider account
+// can sign up again rather than resolving to an account that no longer exists.
+//
+// The links are read before the deletion and dealt with after it. A
+// revocation that fails, or a store that cannot list the links, does not undo
+// or fail the deletion: it is reported to OAuthWiring.OnRevokeError.
+func (a *Auth) DeleteAccount(ctx context.Context, in DeleteAccountInput) error {
+	var (
+		links   []OAuthLinkedAccount
+		listErr error
+	)
+	wired := a.oauth != nil && a.oauth.LinkedAccounts != nil
+	if wired {
+		links, listErr = a.oauth.LinkedAccounts.ListForUser(ctx, in.UserID)
+	}
+	if err := a.service.DeleteAccount(ctx, in); err != nil {
+		return err
+	}
+	if !wired {
+		return nil
+	}
+	if listErr != nil {
+		a.reportRevokeFailure(ctx, OAuthRevokeFailure{UserID: in.UserID, Err: fmt.Errorf("auth: list linked accounts: %w", listErr)})
+		return nil
+	}
+	for _, link := range links {
+		if link.UserID != in.UserID {
+			continue
+		}
+		if link.RevocationToken != "" && a.oauth.Service != nil {
+			if p, ok := a.oauth.Service.providers[link.Provider]; ok && p.RevokeURL != "" {
+				if err := a.oauth.Service.RevokeToken(ctx, link.Provider, link.RevocationClientID, link.RevocationToken); err != nil {
+					a.reportRevokeFailure(ctx, OAuthRevokeFailure{UserID: in.UserID, Provider: link.Provider, ProviderAccountID: link.ProviderID, Err: err})
+				}
+			}
+		}
+		_ = a.oauth.LinkedAccounts.Delete(ctx, link.ID)
+	}
+	return nil
+}
+
+func (a *Auth) reportRevokeFailure(ctx context.Context, failure OAuthRevokeFailure) {
+	if a.oauth != nil && a.oauth.OnRevokeError != nil {
+		a.oauth.OnRevokeError(ctx, failure)
+	}
+}

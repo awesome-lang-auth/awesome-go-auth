@@ -404,6 +404,12 @@ func (s *OAuthService) AuthorizeURLPKCE(providerName, state, codeChallenge strin
 	if !ok {
 		return "", fmt.Errorf("auth: unknown oauth provider %q", providerName)
 	}
+	// A provider without an authorization endpoint signs in natively only —
+	// the apple preset, until the form_post callback exists. Building a URL
+	// from nothing would send the browser to this server's own path.
+	if strings.TrimSpace(p.AuthURL) == "" {
+		return "", oauthNotConfiguredError{provider: providerName}
+	}
 	u, err := url.Parse(p.AuthURL)
 	if err != nil {
 		return "", err
@@ -455,7 +461,11 @@ func (s *OAuthService) ExchangeCodePKCE(ctx context.Context, providerName, code,
 	data.Set("code", code)
 	data.Set("redirect_uri", p.RedirectURL)
 	data.Set("client_id", p.ClientID)
-	data.Set("client_secret", p.ClientSecret)
+	secret, err := p.clientSecretFor(ctx, p.ClientID)
+	if err != nil {
+		return OAuthUserInfo{}, fmt.Errorf("%w: client secret: %v", errOAuthTokenExchange, err)
+	}
+	data.Set("client_secret", secret)
 	if codeVerifier != "" {
 		data.Set("code_verifier", codeVerifier)
 	}
@@ -894,9 +904,14 @@ func (s *OAuthService) resolveCallbackUser(
 	// IsEmailVerified follows the provider's claim when it made one and is true
 	// when it said nothing (D-11, emailVerifiedOnCreate); RequireVerifiedEmail
 	// is what refuses silence, and it has already run.
+	// FirstName and LastName are the name a native client sent beside the
+	// token (Apple's first authorization), if any; the FieldMap may still
+	// replace them from the provider's own profile.
 	draft := User{
 		ID:              userID,
 		Email:           info.Email,
+		FirstName:       info.GivenName,
+		LastName:        info.FamilyName,
 		TenantID:        tenantID,
 		LoginProvider:   info.Provider,
 		IsEmailVerified: emailVerifiedOnCreate(info),

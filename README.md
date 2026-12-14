@@ -824,6 +824,42 @@ revision the whole contract was extracted from.
   redirecting a browser; without an exchange route such an app needs a WebView
   or a custom URL scheme to get a session, and gets cookies it cannot use.
 
+### Sign in with Apple, and the provider grant revoked when the account is deleted
+
+`sign-in-with-apple-and-revocation-on-deletion`
+
+- **Surface**: `AppleProvider`, `AppleClientSecret`;
+  `OAuthProvider.ClientSecretFunc`, `RevokeURL`; the native route's optional
+  `authorizationCode`, `givenName`, `familyName`;
+  `OAuthLinkedAccount.RevocationToken`; `OAuthService.RevokeToken`;
+  `Auth.DeleteAccount` (`DELETE <prefix>/account`); `OAuthWiring.OnRevokeError`.
+- **This port**: The apple preset carries Apple's issuer
+  `https://appleid.apple.com`, its keys, `/auth/token` and `/auth/revoke`, and
+  mints its client secret per request: an ES256 JWT (`kid` the key id; `iss` the
+  team id, `aud` `https://appleid.apple.com`, `sub` the client id; at most
+  15777000 seconds) signed with the .p8 key. Apple's id token signs in through
+  `POST /oauth/apple/native`; `email_verified` and `is_private_email` are read
+  as booleans or their strings, and a relay address is the account's verified
+  address (`OAuthUserInfo.IsPrivateEmail`). For a provider with a `RevokeURL`
+  the route exchanges an `authorizationCode` under the client the id token was
+  issued to and keeps the refresh token on the link, never projected; a failed
+  exchange does not fail the sign-in. `givenName` and `familyName` name an
+  account the sign-in creates and nothing else. Deleting the account revokes
+  each kept token once (`token_type_hint=refresh_token`) and deletes the
+  account's links; a revocation that fails is handed to `OnRevokeError` and the
+  deletion stands. The preset has no authorization URL: `GET /oauth/apple` is
+  the 404 "not configured" stub, because Apple's `form_post` answer needs a POST
+  callback.
+- **The reference**: Has no Apple strategy and no token revocation; its account
+  deletion clears sessions, roles, tenants, metadata and the user, and leaves
+  the linked accounts and any provider grant behind
+  (`generic-oauth.strategy.ts:39-78`, `auth.router.ts:1597-1636`).
+- **Why**: An app that offers Google sign-in on iOS must offer Sign in with
+  Apple too (App Store Review Guideline 4.8), and an app with account deletion
+  must revoke the user's Apple tokens when the account goes (Guideline
+  5.1.1(v)); a link left behind also resolves the provider account to a user
+  that no longer exists.
+
 ### Changing an account's second factor asks for a recent one
 
 `changing-a-second-factor-asks-for-a-recent-one`

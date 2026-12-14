@@ -1083,8 +1083,11 @@ func openAPIPaths(prefix string) map[string]any {
 					param("AuthStrategy"),
 				},
 				"requestBody": body(inline([]string{"idToken", "nonce"}, map[string]any{
-					"idToken": map[string]any{"type": "string", "description": "The provider's OpenID Connect id token."},
-					"nonce":   map[string]any{"type": "string", "minLength": minNativeNonceLength, "maxLength": maxNativeNonceLength, "description": "The raw nonce; the token's nonce claim is its SHA-256 in lowercase hex."},
+					"idToken":           map[string]any{"type": "string", "description": "The provider's OpenID Connect id token."},
+					"nonce":             map[string]any{"type": "string", "minLength": minNativeNonceLength, "maxLength": maxNativeNonceLength, "description": "The raw nonce; the token's nonce claim is its SHA-256 in lowercase hex."},
+					"authorizationCode": map[string]any{"type": "string", "maxLength": maxAuthorizationCodeLength, "description": "Optional. The provider's single-use authorization code (Sign in with Apple). For a provider with a revocation endpoint it is exchanged and the refresh token kept, so that deleting the account revokes the grant."},
+					"givenName":         map[string]any{"type": "string", "description": "Optional. The given name the provider handed the app (Apple: first authorization only); names an account the sign-in creates."},
+					"familyName":        map[string]any{"type": "string", "description": "Optional. The family name, as givenName."},
 				})),
 				"responses": func() map[string]any {
 					out := respond(http.StatusOK, "Session issued, or a second-factor challenge (`requiresTwoFactor`)",

@@ -227,6 +227,7 @@ func (s *OAuthService) verifyNativeIDToken(ctx context.Context, providerName, id
 	info.Email, _ = claims["email"].(string)
 	info.Name, _ = claims["name"].(string)
 	info.AvatarURL, _ = claims["picture"].(string)
+	info.IsPrivateEmail = isPrivateEmail(claims, info.Email)
 	return info, time.Unix(exp, 0), nil
 }
 
@@ -414,6 +415,8 @@ func (a *Auth) OAuthNative(ctx context.Context, in OAuthNativeInput) (OAuthNativ
 	if err != nil {
 		return OAuthNativeResult{}, err
 	}
+	info.GivenName = cleanNativeName(in.GivenName)
+	info.FamilyName = cleanNativeName(in.FamilyName)
 
 	// Spent once. The record outlives the token by nothing: once exp has
 	// passed, the token is refused on its own.
@@ -443,6 +446,11 @@ func (a *Auth) OAuthNative(ctx context.Context, in OAuthNativeInput) (OAuthNativ
 		a.stashAccountConflict(ctx, wiring, in.Provider, wiring.TenantID, err)
 		return OAuthNativeResult{}, err
 	}
+	// The provider's refresh token, for the revocation on account deletion
+	// (apple.go). The link exists by now, whichever way the account was
+	// resolved; a failed exchange leaves it without a token and the sign-in
+	// goes on.
+	stored := a.keepRevocationToken(ctx, wiring, wiring.Service.providers[in.Provider], info, user.ID, in.AuthorizationCode)
 	if a.service.requiresTwoFactor(user) {
 		// The body form of the challenge, as POST /login answers it: this
 		// answer is a body, not a URL, so the enrolment token may travel in it.
@@ -450,7 +458,7 @@ func (a *Auth) OAuthNative(ctx context.Context, in OAuthNativeInput) (OAuthNativ
 		if err != nil {
 			return OAuthNativeResult{}, err
 		}
-		return OAuthNativeResult{User: user, Challenge: challenge}, nil
+		return OAuthNativeResult{User: user, Challenge: challenge, RevocationTokenStored: stored}, nil
 	}
 	tokens, err := a.service.newSessionTokens(ctx, user, []string{AMROAuth})
 	if err != nil {
@@ -470,7 +478,7 @@ func (a *Auth) OAuthNative(ctx context.Context, in OAuthNativeInput) (OAuthNativ
 			Data:      map[string]any{"provider": provider, "redirectTo": ""},
 		}
 	})
-	return OAuthNativeResult{User: user, Tokens: tokens}, nil
+	return OAuthNativeResult{User: user, Tokens: tokens, RevocationTokenStored: stored}, nil
 }
 
 type oauthNativeConflictBody struct {

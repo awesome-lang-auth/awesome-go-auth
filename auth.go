@@ -896,7 +896,5 @@ func (a *Auth) UpdateProfile(ctx context.Context, in UpdateProfileInput) (User, 
 	return a.service.UpdateProfile(ctx, in)
 }
 
-// DeleteAccount delegates to Service.DeleteAccount.
-func (a *Auth) DeleteAccount(ctx context.Context, in DeleteAccountInput) error {
-	return a.service.DeleteAccount(ctx, in)
-}
+// DeleteAccount is in apple.go: Service.DeleteAccount, then the account's
+// provider links (revoked where a refresh token was kept, and deleted).

@@ -87,6 +87,7 @@ var wantDeviationIDs = []string{
 	"access-token-carries-amr-and-auth-time",
 	"session-step-up-and-mfa-at",
 	"oauth-native-id-token-sign-in",
+	"sign-in-with-apple-and-revocation-on-deletion",
 	"changing-a-second-factor-asks-for-a-recent-one",
 	"oauth-2fa-redirect-is-built-on-the-conflict-origin",
 	"oauth-provisioning-is-a-policy-not-a-function",
@@ -195,6 +196,10 @@ var wantClaims = map[string][]string{
 	"oauth-native-id-token-sign-in": {
 		"NativeAudiences", "SHA-256", "OAUTH_ID_TOKEN_INVALID", "OAUTH_NONCE_MISMATCH", "OAUTH_ID_TOKEN_REPLAYED",
 		"409 OAUTH_ACCOUNT_CONFLICT", "OAuthProvisioning", "501", "azp",
+	},
+	"sign-in-with-apple-and-revocation-on-deletion": {
+		"ES256", "15777000", "authorizationCode", "RevokeURL", "is_private_email", "token_type_hint=refresh_token",
+		"OnRevokeError", "404",
 	},
 	"session-step-up-and-mfa-at": {
 		"mfa_at", "POST <prefix>/2fa/step-up", "available2faMethods", "REAUTHENTICATION_REQUIRED",
