@@ -72,6 +72,25 @@ type OAuthProvider struct {
 	// NativeJWKSURL is where the provider publishes the keys its id tokens are
 	// signed with. The google preset fills Google's.
 	NativeJWKSURL string
+
+	// ClientSecretFunc, when set, mints the client secret for the client id
+	// it is given instead of the static ClientSecret: Sign in with Apple
+	// authenticates a client with a short-lived ES256 JWT whose sub is the
+	// client id (AppleClientSecret), and an app's bundle id and the web's
+	// Services ID are two clients. The token exchange of the redirect flow
+	// passes ClientID; the native route's code exchange and the revocation
+	// pass the client the user's token was issued to. The apple preset fills
+	// it.
+	ClientSecretFunc func(ctx context.Context, clientID string) (string, error)
+	// RevokeURL is the provider's token revocation endpoint (RFC 7009 shaped:
+	// client_id, client_secret, token, token_type_hint). Setting it does two
+	// things. The native route exchanges the optional authorizationCode it is
+	// given for the provider's refresh token and keeps that token on the
+	// linked account (OAuthLinkedAccount.RevocationToken); and deleting the
+	// account (Auth.DeleteAccount) revokes the kept token once. The apple
+	// preset fills it with Apple's /auth/revoke, which App Store Review
+	// Guideline 5.1.1(v) asks an app with account deletion to call.
+	RevokeURL string
 }
 
 // OAuthUserInfo is the normalized profile returned after token exchange — the
@@ -91,7 +110,22 @@ type OAuthUserInfo struct {
 	// callback that has no positive claim, and an account the callback creates
 	// is verified unless the provider positively said otherwise (D-11).
 	EmailVerified *bool
-	Raw           map[string]any
+	// IsPrivateEmail is set when the provider says the address is a relay
+	// that forwards to the person's real mailbox — Sign in with Apple's "Hide
+	// My Email" (is_private_email, a boolean or the string "true"), or an
+	// address at Apple's relay domain in an Apple id token that omits the
+	// claim. The address is still the account's address: the relay delivers
+	// mail sent to it from the domains the developer registered with Apple.
+	IsPrivateEmail bool
+	// GivenName and FamilyName are the name a native sign-in's client sent
+	// beside the token (POST /oauth/{provider}/native givenName, familyName):
+	// Apple hands the name to the app once, on the first authorization, and
+	// never puts it in the id token. They are what the person typed, not a
+	// provider assertion, and they are used only when the sign-in creates the
+	// account — as FirstName and LastName, before the provisioning FieldMap.
+	GivenName  string
+	FamilyName string
+	Raw        map[string]any
 }
 
 // ErrPendingLinkNotFound and ErrPendingLinkExpired are what a PendingLinkStore's
@@ -150,6 +184,14 @@ type OAuthLinkedAccount struct {
 	Name       string
 	Picture    string
 	CreatedAt  time.Time
+	// RevocationToken is the provider's refresh token, kept only for a
+	// provider with a RevokeURL so that deleting the account can revoke the
+	// grant (Auth.DeleteAccount). It is a credential: no route projects it
+	// (PublicLinkedAccount has no such field), and a store should keep it the
+	// way it keeps the other secrets it holds. RevocationClientID is the
+	// client it was issued to, which the revocation must name.
+	RevocationToken    string
+	RevocationClientID string
 }
 
 // LinkedAccountStore persists OAuth provider associations per user.

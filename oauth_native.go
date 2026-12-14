@@ -351,6 +351,17 @@ type OAuthNativeInput struct {
 	// Nonce is the raw nonce whose SHA-256 (lowercase hex) the app gave the
 	// provider when it asked for the token.
 	Nonce string
+	// AuthorizationCode is the single-use code the provider's SDK returned
+	// beside the token (Sign in with Apple's authorizationCode). Optional. For
+	// a provider with a RevokeURL the route exchanges it for the provider's
+	// refresh token and keeps that on the linked account, so that deleting the
+	// account can revoke the grant; for any other provider it is ignored.
+	AuthorizationCode string
+	// GivenName and FamilyName are the name the provider's SDK returned to
+	// the app (Apple: only on the first authorization). Optional, trimmed and
+	// bounded, and used only when the sign-in creates the account.
+	GivenName  string
+	FamilyName string
 }
 
 // OAuthNativeResult is the outcome of a native sign-in that resolved an
@@ -360,6 +371,13 @@ type OAuthNativeResult struct {
 	User      User
 	Tokens    AuthTokens
 	Challenge *TwoFactorChallenge
+	// RevocationTokenStored reports that the request's AuthorizationCode was
+	// exchanged and the provider's refresh token is now on the linked account.
+	// It is false when no code was sent, when the provider has no RevokeURL,
+	// and when the exchange failed — which does not fail the sign-in: the id
+	// token already proved the identity, and the next sign-in with a code
+	// stores the token.
+	RevocationTokenStored bool
 }
 
 // OAuthNative verifies a provider id token and signs its holder in. Failures

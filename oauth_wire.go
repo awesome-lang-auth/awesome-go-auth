@@ -277,6 +277,22 @@ type OAuthWiring struct {
 	// mail transport. The route answers success either way, as the reference
 	// does when no transport is configured.
 	DeliverLinkToken func(ctx context.Context, delivery LinkTokenDelivery) error
+	// OnRevokeError is told about every provider grant Auth.DeleteAccount
+	// could not revoke: a revocation endpoint that failed or could not be
+	// reached, or a store that could not list the account's links. The
+	// deletion itself has already succeeded and stays done — erasure is not
+	// held hostage by a provider outage — so this is where a deployment logs
+	// it, alerts on it or queues a retry. nil drops the failure silently.
+	OnRevokeError func(ctx context.Context, failure OAuthRevokeFailure)
+}
+
+// OAuthRevokeFailure is one grant Auth.DeleteAccount could not revoke.
+// ProviderAccountID is empty when the failure was listing the links at all.
+type OAuthRevokeFailure struct {
+	UserID            string
+	Provider          string
+	ProviderAccountID string
+	Err               error
 }
 
 // LinkTokenDelivery is the payload handed to OAuthWiring.DeliverLinkToken. The
