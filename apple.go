@@ -405,18 +405,18 @@ func oauthErrorSuffix(body []byte) string {
 
 // ── the native route's refresh token, and the revocation ─────────────────────
 
-// ErrNoRevocationToken is the OAuthRevokeFailure.Err of a link Auth.DeleteAccount
+// ErrNoRevocationToken is the OAuthRevokeFailure.Err of a link a deletion
 // could not revoke because no refresh token was ever kept for it: the provider
 // has a RevokeURL, but every native sign-in of that account came without an
 // authorizationCode, or every exchange failed (OAuthWiring.OnCodeExchangeError
 // said so at the time). The grant stays alive at the provider.
+var ErrNoRevocationToken = errors.New("auth: no refresh token was kept for this provider account, so its grant could not be revoked")
+
 // ErrLinkNotDeleted is the OAuthRevokeFailure.Err (wrapping the store's own
 // error) of a provider link a deletion could not delete. The account is gone;
 // the link, and any refresh token it kept, is still in the store. The grant
 // itself has been revoked if it could be — that is reported separately.
 var ErrLinkNotDeleted = errors.New("auth: the provider link could not be deleted")
-
-var ErrNoRevocationToken = errors.New("auth: no refresh token was kept for this provider account, so its grant could not be revoked")
 
 // keepRevocationToken exchanges a native sign-in's authorization code and
 // writes the refresh token onto the provider account's link. A failure does
