@@ -205,6 +205,19 @@ func OAuthHTTPError(err error) HTTPError {
 		return HTTPErrOAuthEmailDomainNotAllowed
 	case errors.Is(err, errOAuthUserNotProvisioned):
 		return HTTPErrOAuthUserNotProvisioned
+	// The native route's refusals (oauth_native.go).
+	case errors.Is(err, errIDTokenRequired):
+		return HTTPErrIDTokenRequired
+	case errors.Is(err, errNonceRequired):
+		return HTTPErrNonceRequired
+	case errors.Is(err, errOAuthIDTokenInvalid):
+		return HTTPErrOAuthIDTokenInvalid
+	case errors.Is(err, errOAuthNonceMismatch):
+		return HTTPErrOAuthNonceMismatch
+	case errors.Is(err, errOAuthIDTokenReplayed):
+		return HTTPErrOAuthIDTokenReplayed
+	case errors.Is(err, errOAuthProviderUnavailable):
+		return HTTPErrOAuthProviderUnavailable
 	default:
 		return HTTPErrorFor(err)
 	}

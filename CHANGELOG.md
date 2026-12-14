@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Native sign-in with a provider id token
+
+#### Added
+- `POST <prefix>/oauth/{provider}/native` on all four adapters: a native app
+  posts `{"idToken","nonce"}` — the provider's OpenID Connect id token from the
+  platform's own sign-in SDK, and the raw nonce whose SHA-256 (lowercase hex)
+  it gave the provider — and gets `POST /login`'s answer: the session (cookies,
+  or the bearer pair under `X-Auth-Strategy: bearer`, `amr ["oauth"]`) or the
+  second-factor challenge. The token is verified against the provider's JWKS
+  (RS256 only, `kid` required, an unknown `kid` refetches once under the
+  existing rate limit), `iss` in `OAuthProvider.NativeIssuers`, `aud` naming one
+  of `OAuthProvider.NativeAudiences` (with several audiences, `azp` too), `exp`
+  present and in the future, `iat` not in the future, `sub` present, and the
+  nonce; it is accepted once, its hash kept in the `PendingLinkStore` until its
+  `exp`. The account is resolved by the callback's own resolution under
+  `OAuthWiring.Provisioning`: under the default `conflict` policy an address
+  another account holds is `409 {"error","code":"OAUTH_ACCOUNT_CONFLICT","provider","email"}`,
+  nothing is linked, and the conflict is stashed for `/link-request` exactly as
+  the callback stashes it. New codes: `400 ID_TOKEN_REQUIRED`,
+  `400 NONCE_REQUIRED`, `401 OAUTH_ID_TOKEN_INVALID`, `401 OAUTH_NONCE_MISMATCH`,
+  `401 OAUTH_ID_TOKEN_REPLAYED`, `503 OAUTH_PROVIDER_UNAVAILABLE`. A provider
+  without `NativeAudiences` answers the existing 404 "not configured" stub;
+  without both linking stores the route answers `501`. Deviation
+  `oauth-native-id-token-sign-in`; OpenAPI operation `oauthNative`.
+- `OAuthProvider.NativeAudiences`, `NativeIssuers` and `NativeJWKSURL`, and
+  `GoogleProvider` fills the last two with Google's published values. Native
+  terms that name audiences but no keys URL or no issuer fail
+  `NewOAuthServiceWithConfig` (and are recorded against the provider by
+  `NewOAuthService`, where they leave the redirect flow untouched).
+- `Auth.OAuthNative`, `OAuthNativeInput`, `OAuthNativeResult`,
+  `WriteOAuthNativeConflict`, `NativeIDTokenRoute`.
+
+#### Known limits
+- The single-use record is a read then a write on the `PendingLinkStore`, which
+  has no conditional write: two presentations of the same token racing inside
+  one round trip can both pass. The nonce binding still holds for both.
+- The route is not CSRF-exempt. Native clients send no cookies and are not
+  checked; a browser request that carries an access-token cookie needs the
+  CSRF pair, as any cookie-authenticated unsafe request does.
+- No Apple preset yet; `email_verified` is read as a boolean or as the strings
+  `"true"`/`"false"` Apple's tokens use.
+
 ### Changing a second factor asks for a recent one
 
 Closes the known limit of the session step-up below: an access token alone

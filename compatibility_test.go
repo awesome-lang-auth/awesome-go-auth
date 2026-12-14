@@ -86,6 +86,7 @@ var wantDeviationIDs = []string{
 	"link-verify-second-contact",
 	"access-token-carries-amr-and-auth-time",
 	"session-step-up-and-mfa-at",
+	"oauth-native-id-token-sign-in",
 	"changing-a-second-factor-asks-for-a-recent-one",
 	"oauth-2fa-redirect-is-built-on-the-conflict-origin",
 	"oauth-provisioning-is-a-policy-not-a-function",
@@ -191,6 +192,10 @@ var wantClaims = map[string][]string{
 	"link-verify-asks-for-the-second-factor":       {"loginAfterLinking", "requiresTwoFactor", "2FA_SETUP_REQUIRED", "issueTokens"},
 	"access-token-carries-amr-and-auth-time":       {"amr", "auth_time", "IssueTokensForUser", "User.AuthMethods"},
 	"link-verify-second-contact":                   {"Config.LinkSecondFactor", "LINK_SECOND_FACTOR_REQUIRED", "LINK_SECOND_FACTOR_INVALID", "burns"},
+	"oauth-native-id-token-sign-in": {
+		"NativeAudiences", "SHA-256", "OAUTH_ID_TOKEN_INVALID", "OAUTH_NONCE_MISMATCH", "OAUTH_ID_TOKEN_REPLAYED",
+		"409 OAUTH_ACCOUNT_CONFLICT", "OAuthProvisioning", "501", "azp",
+	},
 	"session-step-up-and-mfa-at": {
 		"mfa_at", "POST <prefix>/2fa/step-up", "available2faMethods", "REAUTHENTICATION_REQUIRED",
 		"StepUpFailureLimit", "SESSION_REVOKED", "SMS_NOT_CONFIGURED", "501", "Config.Secret",

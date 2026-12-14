@@ -59,6 +59,19 @@ type OAuthProvider struct {
 	// contacting the provider (500 on the wire); NewOAuthServiceWithConfig
 	// reports it at start-up instead. nil or empty means the default mapping.
 	ProfileMap map[string]string
+
+	// NativeAudiences turns on native sign-in through this provider (POST
+	// <prefix>/oauth/{provider}/native, oauth_native.go): the client ids an id
+	// token's aud may name — the Android, iOS and web client ids of the app,
+	// which need not be ClientID. Empty, the default, leaves the route
+	// answering "not configured" for this provider.
+	NativeAudiences []string
+	// NativeIssuers are the iss values an id token of this provider may carry,
+	// compared exactly. The google preset fills both of Google's spellings.
+	NativeIssuers []string
+	// NativeJWKSURL is where the provider publishes the keys its id tokens are
+	// signed with. The google preset fills Google's.
+	NativeJWKSURL string
 }
 
 // OAuthUserInfo is the normalized profile returned after token exchange — the
@@ -169,6 +182,11 @@ type OAuthService struct {
 	// ExchangeCodePKCE answers instead of contacting that provider.
 	profileMaps  map[string]func(map[string]any) (OAuthUserInfo, error)
 	providerErrs map[string]error
+	// nativeKeys holds the JWKS reader of each provider that accepts native
+	// sign-in; nativeErrs the error recorded for one whose native terms are
+	// incomplete, which the native route answers instead of verifying.
+	nativeKeys map[string]*JWKSClient
+	nativeErrs map[string]error
 }
 
 // NewOAuthService creates an OAuthService for the given providers. A
@@ -198,13 +216,22 @@ func newOAuthService(providers []OAuthProvider) (*OAuthService, error) {
 		client:       &http.Client{Timeout: 10 * time.Second},
 		profileMaps:  make(map[string]func(map[string]any) (OAuthUserInfo, error)),
 		providerErrs: make(map[string]error),
+		nativeKeys:   make(map[string]*JWKSClient),
+		nativeErrs:   make(map[string]error),
 	}
 	for _, p := range providers {
 		// A later provider with the same name replaces an earlier one entirely,
-		// its compiled map and any recorded error included.
+		// its compiled map, its native terms and any recorded error included.
 		s.providers[p.Name] = p
 		delete(s.profileMaps, p.Name)
 		delete(s.providerErrs, p.Name)
+		delete(s.nativeKeys, p.Name)
+		delete(s.nativeErrs, p.Name)
+		if err := p.validateNative(); err != nil {
+			s.nativeErrs[p.Name] = nativeConfigError{provider: p.Name, err: err}
+		} else if p.nativeConfigured() {
+			s.nativeKeys[p.Name] = NewJWKSClient(ResourceServerConfig{JWKSURL: p.NativeJWKSURL})
+		}
 		if len(p.ProfileMap) == 0 {
 			continue
 		}
@@ -226,6 +253,14 @@ func newOAuthService(providers []OAuthProvider) (*OAuthService, error) {
 	for _, name := range names {
 		errs = append(errs, s.providerErrs[name])
 	}
+	nativeNames := make([]string, 0, len(s.nativeErrs))
+	for name := range s.nativeErrs {
+		nativeNames = append(nativeNames, name)
+	}
+	sort.Strings(nativeNames)
+	for _, name := range nativeNames {
+		errs = append(errs, s.nativeErrs[name])
+	}
 	return s, errors.Join(errs...)
 }
 
@@ -246,8 +281,15 @@ func (e providerConfigError) Unwrap() error { return e.err }
 // reference's GoogleStrategy (google.strategy.ts:23-33, :53). The authorization
 // request carries access_type=offline (:29), the one extra parameter that
 // strategy sends; it sends no prompt.
+//
+// The preset also carries Google's id-token issuers and signing keys, so that
+// native sign-in needs nothing but NativeAudiences: the reference has no
+// native route, and these two values are Google's published ones
+// (https://developers.google.com/identity/openid-connect/openid-connect#validatinganidtoken).
 func GoogleProvider(clientID, clientSecret, redirectURL string) OAuthProvider {
 	return OAuthProvider{
+		NativeIssuers:        append([]string(nil), googleIssuers...),
+		NativeJWKSURL:        googleJWKSURL,
 		Name:                 "google",
 		ClientID:             clientID,
 		ClientSecret:         clientSecret,

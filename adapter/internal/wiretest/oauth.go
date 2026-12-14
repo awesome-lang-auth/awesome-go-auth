@@ -35,6 +35,7 @@ func RunOAuthLinking(t *testing.T, mount Mounter) {
 	t.Run("LinkRequest", func(t *testing.T) { testLinkRequest(t, mount) })
 	t.Run("LinkVerify", func(t *testing.T) { testLinkVerify(t, mount) })
 	t.Run("LinkSecondFactor", func(t *testing.T) { testLinkSecondFactor(t, mount) })
+	t.Run("OAuthNative", func(t *testing.T) { testOAuthNative(t, mount) })
 }
 
 // ── fixture ──────────────────────────────────────────────────────────────────
@@ -197,6 +198,9 @@ type fixtureOptions struct {
 	enrolOnLogin bool
 	// linkSecondFactor turns on auth.WithLinkSecondFactor.
 	linkSecondFactor bool
+	// native gives the provider native terms pointing at this fake issuer,
+	// which turns POST <prefix>/oauth/{provider}/native on for it.
+	native *fakeIDTokenIssuer
 }
 
 const fixtureSiteURL = "https://app.example.com"
@@ -214,18 +218,24 @@ func newOAuthFixture(t *testing.T, mount Mounter, opts fixtureOptions) *oauthFix
 	if opts.siteURL != "" {
 		siteURL = opts.siteURL
 	}
+	acme := auth.OAuthProvider{
+		Name:         testProvider,
+		ClientID:     "test-client-id",
+		ClientSecret: "test-client-secret",
+		RedirectURL:  "https://api.example.com/auth/oauth/acme/callback",
+		AuthURL:      "https://provider.example.com/authorize",
+		TokenURL:     provider.server.URL + "/token",
+		UserInfoURL:  provider.server.URL + "/userinfo",
+		Scopes:       []string{"openid", "email"},
+		ProfileMap:   opts.profileMap,
+	}
+	if opts.native != nil {
+		acme.NativeAudiences = []string{nativeAudience}
+		acme.NativeIssuers = []string{nativeIssuer}
+		acme.NativeJWKSURL = opts.native.jwksURL()
+	}
 	wiring := auth.OAuthWiring{
-		Service: auth.NewOAuthService(auth.OAuthProvider{
-			Name:         testProvider,
-			ClientID:     "test-client-id",
-			ClientSecret: "test-client-secret",
-			RedirectURL:  "https://api.example.com/auth/oauth/acme/callback",
-			AuthURL:      "https://provider.example.com/authorize",
-			TokenURL:     provider.server.URL + "/token",
-			UserInfoURL:  provider.server.URL + "/userinfo",
-			Scopes:       []string{"openid", "email"},
-			ProfileMap:   opts.profileMap,
-		}),
+		Service:        auth.NewOAuthService(acme),
 		LinkedAccounts: fixture.links,
 		PendingLinks:   fixture.pending,
 		AllowedOrigins: opts.allowed,

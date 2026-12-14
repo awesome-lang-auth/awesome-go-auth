@@ -29,6 +29,14 @@ func (a *Adapter) OAuthCallbackHandler() http.Handler {
 	return a.guard(http.HandlerFunc(a.oauthCallback))
 }
 
+// OAuthNativeHandler serves POST <prefix>/oauth/{provider}/native: a provider
+// id token from the platform's own sign-in SDK, exchanged for this
+// deployment's session (oauth_native.go). The body is bounded like every other
+// credential route's.
+func (a *Adapter) OAuthNativeHandler() http.Handler {
+	return a.credentialGuard(http.HandlerFunc(a.oauthNative))
+}
+
 // LinkedAccountsHandler serves GET <prefix>/linked-accounts.
 func (a *Adapter) LinkedAccountsHandler() http.Handler {
 	return a.guard(a.Middleware()(http.HandlerFunc(a.linkedAccounts)))
@@ -155,6 +163,50 @@ func (a *Adapter) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		redirectTo = "/"
 	}
 	http.Redirect(w, r, redirectTo, http.StatusFound)
+}
+
+// oauthNativeBody is {idToken, nonce}: the provider's id token and the raw
+// nonce whose SHA-256 the app handed the provider.
+type oauthNativeBody struct {
+	IDToken string `json:"idToken"`
+	Nonce   string `json:"nonce"`
+}
+
+// oauthNative answers like POST /login, because it is one: the session by
+// WriteTokens (top-level tokens under X-Auth-Strategy: bearer, the cookies
+// otherwise), or the second-factor challenge body. The account conflict is a
+// 409 body rather than the callback's redirect — there is no browser to send
+// anywhere — carrying the provider and the address the app needs for
+// /link-request.
+func (a *Adapter) oauthNative(w http.ResponseWriter, r *http.Request) {
+	provider := providerSegment(r, a.cfg.Prefix(), "oauth")
+	if provider == "" {
+		auth.WriteHTTPError(w, auth.OAuthHTTPError(auth.OAuthNotConfiguredError(provider)))
+		return
+	}
+	var req oauthNativeBody
+	if !auth.DecodeOptionalJSON(w, r, &req) {
+		return
+	}
+	result, err := a.auth.OAuthNative(r.Context(), auth.OAuthNativeInput{
+		Provider: provider,
+		IDToken:  req.IDToken,
+		Nonce:    req.Nonce,
+	})
+	if err != nil {
+		var conflict *auth.OAuthAccountConflictError
+		if errors.As(err, &conflict) {
+			auth.WriteOAuthNativeConflict(w, conflict)
+			return
+		}
+		auth.WriteHTTPError(w, auth.OAuthHTTPError(err))
+		return
+	}
+	if result.Challenge != nil {
+		auth.WriteTwoFactorChallenge(w, *result.Challenge)
+		return
+	}
+	a.cfg.WriteTokens(w, r, http.StatusOK, result.Tokens, nil)
 }
 
 // linkedAccounts answers the wrapped object.

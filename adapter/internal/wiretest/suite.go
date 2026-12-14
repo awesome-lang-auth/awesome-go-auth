@@ -124,6 +124,7 @@ var documentedRoutes = map[string]string{
 
 	"/oauth/{provider}":                               http.MethodGet,
 	"/oauth/{provider}/callback":                      http.MethodGet,
+	auth.NativeIDTokenRoute:                           http.MethodPost,
 	"/linked-accounts":                                http.MethodGet,
 	"/linked-accounts/{provider}/{providerAccountId}": http.MethodDelete,
 	"/link-request":                                   http.MethodPost,
@@ -291,6 +292,12 @@ func (h openAPIHarness) baseConfig(prefix string) probeConfig {
 				AuthURL:      "https://provider.example.com/authorize",
 				TokenURL:     "https://provider.example.com/token",
 				UserInfoURL:  "https://provider.example.com/userinfo",
+				// Native terms as well, so POST /oauth/{provider}/native answers
+				// its own 400 for the probe's empty body rather than the
+				// not-configured 404. The keys are never fetched.
+				NativeAudiences: []string{"probe-native-client"},
+				NativeIssuers:   []string{"https://provider.example.com"},
+				NativeJWKSURL:   "https://provider.example.com/certs",
 			}),
 			LinkedAccounts: auth.NewMemoryLinkedAccounts(),
 			PendingLinks:   auth.NewMemoryPendingLinks(),
