@@ -167,6 +167,22 @@ type OAuthPendingMeta struct {
 	ExpiresAt time.Time
 }
 
+// carryKeptGrant copies onto link, which is about to be saved, the refresh
+// token the link already bound to the same (Provider, ProviderID) kept for
+// revocation. Save replaces that link whatever user held it, and the grant
+// belongs to the provider account, not to the user: without this a pair bound
+// again would drop the token, and the deletion that should revoke the grant
+// would find nothing to revoke (ErrNoRevocationToken). A lookup that fails
+// carries nothing; the save goes ahead as it always did.
+func carryKeptGrant(ctx context.Context, store LinkedAccountStore, link *OAuthLinkedAccount) {
+	existing, err := store.FindByProvider(ctx, link.Provider, link.ProviderID)
+	if err != nil || existing.RevocationToken == "" {
+		return
+	}
+	link.RevocationToken = existing.RevocationToken
+	link.RevocationClientID = existing.RevocationClientID
+}
+
 // OAuthLinkedAccount stores a linked provider<->user association.
 //
 // Email, Name and Picture are the reference's optional LinkedAccount profile
@@ -815,6 +831,7 @@ func (s *OAuthService) resolveCallbackUser(
 			Email:      info.Email,
 			CreatedAt:  time.Now(),
 		}
+		carryKeptGrant(ctx, linkedAccounts, &link)
 		if err := linkedAccounts.Save(ctx, link); err != nil {
 			return User{}, fmt.Errorf("auth: link account: %w", err)
 		}

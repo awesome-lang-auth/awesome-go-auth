@@ -410,6 +410,10 @@ func oauthErrorSuffix(body []byte) string {
 // has a RevokeURL, but every native sign-in of that account came without an
 // authorizationCode, or every exchange failed (OAuthWiring.OnCodeExchangeError
 // said so at the time). The grant stays alive at the provider.
+// ErrLinkNotDeleted is the OAuthRevokeFailure.Err (wrapping the store's own
+// error) of a provider link a deletion could not delete. The account is gone;
+// the link, and any refresh token it kept, is still in the store. The grant
+// itself has been revoked if it could be — that is reported separately.
 var ErrLinkNotDeleted = errors.New("auth: the provider link could not be deleted")
 
 var ErrNoRevocationToken = errors.New("auth: no refresh token was kept for this provider account, so its grant could not be revoked")
@@ -448,51 +452,86 @@ func (a *Auth) keepRevocationToken(ctx context.Context, wiring *OAuthWiring, p O
 
 // DeleteAccount deletes the account (Service.DeleteAccount) and then, when
 // OAuth is wired with a LinkedAccountStore, takes the account's provider links
-// with it: each link that kept a refresh token for a provider with a RevokeURL
-// is revoked there once, and every link is deleted, so the provider account
+// with it: every link is deleted, and each link that kept a refresh token for
+// a provider with a RevokeURL is revoked there once, so the provider account
 // can sign up again rather than resolving to an account that no longer exists.
 //
-// The links are read before the deletion and dealt with after it. A
-// revocation that fails, a link of such a provider that kept no token
-// (ErrNoRevocationToken), or a store that cannot list the links, does not undo
-// or fail the deletion: it is reported to OAuthWiring.OnRevokeError.
+// The links are read before the deletion and dealt with after it
+// (settleProviderLinks). A revocation that fails, a link of such a provider
+// that kept no token (ErrNoRevocationToken), a link that cannot be deleted
+// (ErrLinkNotDeleted), or a store that cannot list the links, does not undo or
+// fail the deletion: it is reported to OAuthWiring.OnRevokeError.
+//
+// The admin route DELETE <admin>/api/users/:id does the same with
+// AdminOptions.DeleteUserRevokesProviderGrants.
 func (a *Auth) DeleteAccount(ctx context.Context, in DeleteAccountInput) error {
-	var (
-		links   []OAuthLinkedAccount
-		listErr error
-	)
-	wired := a.oauth != nil && a.oauth.LinkedAccounts != nil
-	if wired {
-		links, listErr = a.oauth.LinkedAccounts.ListForUser(ctx, in.UserID)
-	}
+	links := a.readAccountLinks(ctx, in.UserID)
 	if err := a.service.DeleteAccount(ctx, in); err != nil {
 		return err
 	}
-	if !wired {
-		return nil
+	a.settleProviderLinks(ctx, in.UserID, links)
+	return nil
+}
+
+// accountLinks is a user's provider links as read before the user is deleted.
+// wired is false when OAuth has no LinkedAccountStore, and then there is
+// nothing to settle.
+type accountLinks struct {
+	wired bool
+	links []OAuthLinkedAccount
+	err   error
+}
+
+// readAccountLinks reads userID's provider links ahead of a deletion. It is
+// read first because a user store may sweep the links with the user (the
+// DynamoDB store of awesome-lambda-auth does), and the kept refresh tokens
+// would go with them unrevoked.
+func (a *Auth) readAccountLinks(ctx context.Context, userID string) accountLinks {
+	if a.oauth == nil || a.oauth.LinkedAccounts == nil {
+		return accountLinks{}
 	}
-	if listErr != nil {
-		a.reportRevokeFailure(ctx, OAuthRevokeFailure{UserID: in.UserID, Err: fmt.Errorf("auth: list linked accounts: %w", listErr)})
-		return nil
+	links, err := a.oauth.LinkedAccounts.ListForUser(ctx, userID)
+	return accountLinks{wired: true, links: links, err: err}
+}
+
+// settleProviderLinks deals with a deleted user's provider links: each link is
+// deleted first, so its token is not left at rest however the revocation
+// goes, and then, for a provider with a RevokeURL, the grant it kept is
+// revoked once from the copy read before the deletion. Nothing here fails the
+// deletion; every shortfall is reported to OAuthWiring.OnRevokeError.
+func (a *Auth) settleProviderLinks(ctx context.Context, userID string, read accountLinks) {
+	if !read.wired {
+		return
 	}
-	for _, link := range links {
-		if link.UserID != in.UserID {
+	if read.err != nil {
+		a.reportRevokeFailure(ctx, OAuthRevokeFailure{UserID: userID, Err: fmt.Errorf("auth: list linked accounts: %w", read.err)})
+		return
+	}
+	for _, link := range read.links {
+		if link.UserID != userID {
 			continue
 		}
-		if a.oauth.Service != nil {
-			if p, ok := a.oauth.Service.providers[link.Provider]; ok && p.RevokeURL != "" {
-				err := ErrNoRevocationToken
-				if link.RevocationToken != "" {
-					err = a.oauth.Service.RevokeToken(ctx, link.Provider, link.RevocationClientID, link.RevocationToken)
-				}
-				if err != nil {
-					a.reportRevokeFailure(ctx, OAuthRevokeFailure{UserID: in.UserID, Provider: link.Provider, ProviderAccountID: link.ProviderID, Err: err})
-				}
-			}
+		// A store whose DeleteUser swept the link already answers this as a
+		// no-op (LinkedAccountStore: Delete of an id nothing holds).
+		if err := a.oauth.LinkedAccounts.Delete(ctx, link.ID); err != nil {
+			a.reportRevokeFailure(ctx, OAuthRevokeFailure{UserID: userID, Provider: link.Provider, ProviderAccountID: link.ProviderID,
+				Err: fmt.Errorf("%w: %w", ErrLinkNotDeleted, err)})
 		}
-		_ = a.oauth.LinkedAccounts.Delete(ctx, link.ID)
+		if a.oauth.Service == nil {
+			continue
+		}
+		p, ok := a.oauth.Service.providers[link.Provider]
+		if !ok || p.RevokeURL == "" {
+			continue
+		}
+		err := ErrNoRevocationToken
+		if link.RevocationToken != "" {
+			err = a.oauth.Service.RevokeToken(ctx, link.Provider, link.RevocationClientID, link.RevocationToken)
+		}
+		if err != nil {
+			a.reportRevokeFailure(ctx, OAuthRevokeFailure{UserID: userID, Provider: link.Provider, ProviderAccountID: link.ProviderID, Err: err})
+		}
 	}
-	return nil
 }
 
 func (a *Auth) reportRevokeFailure(ctx context.Context, failure OAuthRevokeFailure) {

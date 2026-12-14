@@ -432,6 +432,23 @@ type AdminOptions struct {
 	// that the address is then verified on that service's word: accepting an
 	// invitation marks the address verified (Service.AcceptInvitation).
 	RevealInvitationToken bool
+	// DeleteUserRevokesProviderGrants makes DELETE <admin>/api/users/:id deal
+	// with the user's provider links the way Auth.DeleteAccount does: the links
+	// are read before the row is deleted and, once it is, each link that kept
+	// a refresh token for a provider with a RevokeURL (Sign in with Apple) is
+	// revoked there once and every link is deleted. Failures go to
+	// OAuthWiring.OnRevokeError and the deletion stands, as on the user's own
+	// route. Nothing else of Auth.DeleteAccount comes with it — no session
+	// sweep, no EventUserDeleted — and nothing happens without OAuth wired
+	// with a LinkedAccountStore.
+	//
+	// It is for a deployment whose erasure runs on the admin route, called by
+	// a back-office service through MachineAccess, because its users' own
+	// DELETE <prefix>/account is closed: Apple requires the grant revoked when
+	// the account goes (App Store Review Guideline 5.1.1(v)), whichever route
+	// deletes it. False, the default, is the reference's route exactly: one
+	// row, and nothing attached to it. See the
+	// sign-in-with-apple-and-revocation-on-deletion deviation.
 	DeleteUserRevokesProviderGrants bool
 }
 

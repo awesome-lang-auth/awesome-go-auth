@@ -278,10 +278,13 @@ type OAuthWiring struct {
 	// does when no transport is configured.
 	DeliverLinkToken func(ctx context.Context, delivery LinkTokenDelivery) error
 	// OnRevokeError is told about every provider grant Auth.DeleteAccount
-	// could not revoke: a revocation endpoint that failed or could not be
-	// reached, a link of a provider with a RevokeURL that kept no refresh
-	// token (ErrNoRevocationToken), or a store that could not list the
-	// account's links. The
+	// (or DELETE <admin>/api/users/:id with
+	// AdminOptions.DeleteUserRevokesProviderGrants) could not revoke: a
+	// revocation endpoint that failed or could not be reached, a link of a
+	// provider with a RevokeURL that kept no refresh token
+	// (ErrNoRevocationToken), a link that could not be deleted
+	// (ErrLinkNotDeleted), or a store that could not list the account's
+	// links. The
 	// deletion itself has already succeeded and stays done — erasure is not
 	// held hostage by a provider outage — so this is where a deployment logs
 	// it, alerts on it or queues a retry. nil drops the failure silently.
@@ -305,9 +308,10 @@ type OAuthCodeExchangeFailure struct {
 	Err               error
 }
 
-// OAuthRevokeFailure is one grant Auth.DeleteAccount could not revoke.
-// ProviderAccountID is empty when the failure was listing the links at all;
-// Err is ErrNoRevocationToken for a link that never kept a token.
+// OAuthRevokeFailure is one grant a deletion could not revoke, or one link it
+// could not delete. ProviderAccountID is empty when the failure was listing
+// the links at all; Err is ErrNoRevocationToken for a link that never kept a
+// token, and wraps ErrLinkNotDeleted for a link left in the store.
 type OAuthRevokeFailure struct {
 	UserID            string
 	Provider          string
@@ -1275,14 +1279,16 @@ func (a *Auth) LinkVerify(ctx context.Context, in LinkVerifyInput) (LinkVerifyRe
 	// Email is stored, not derived on read: the reference's linkAccount here passes
 	// `email` alongside the provider account id (auth.router.ts:1578-1583), and
 	// GET /linked-accounts is what renders it.
-	if err := wiring.LinkedAccounts.Save(ctx, OAuthLinkedAccount{
+	link := OAuthLinkedAccount{
 		ID:         linkID,
 		UserID:     meta.UserID,
 		Provider:   meta.Provider,
 		ProviderID: providerAccountID,
 		Email:      meta.Email,
 		CreatedAt:  time.Now(),
-	}); err != nil {
+	}
+	carryKeptGrant(ctx, wiring.LinkedAccounts, &link)
+	if err := wiring.LinkedAccounts.Save(ctx, link); err != nil {
 		return LinkVerifyResult{}, err
 	}
 	// Single use: the token dies with the link it created.

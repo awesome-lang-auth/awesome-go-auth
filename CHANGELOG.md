@@ -45,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `OAuthWiring.OnRevokeError` and `OAuthRevokeFailure`; `ErrNoRevocationToken`,
   the failure reported for a link of a provider with a `RevokeURL` that never
   kept a token.
+- `AdminOptions.DeleteUserRevokesProviderGrants` (off by default): `DELETE
+  <admin>/api/users/:id` reads the user's provider links before deleting the
+  row and then deals with them as `Auth.DeleteAccount` does — every link
+  deleted, each kept grant revoked once, failures to `OnRevokeError`. For a
+  deployment whose erasure runs on the admin route through `MachineAccess`
+  because the user's own `DELETE <prefix>/account` is closed. Nothing else of
+  the account deletion's cascade comes with it. Off, the route is the
+  reference's: one row.
+- `ErrLinkNotDeleted`: the `OnRevokeError` failure (wrapping the store's
+  error) for a link a deletion could not delete.
 - Deviation `sign-in-with-apple-and-revocation-on-deletion`; OpenAPI
   `oauthNative` documents the three optional fields.
 
@@ -54,10 +64,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider with a `RevokeURL` is revoked once (`token_type_hint=refresh_token`)
   and every link of the account is deleted. Before, the links stayed behind and
   a later sign-in with the same provider account resolved to a user that no
-  longer existed (401). A failed revocation, a link of such a provider without
-  a kept token, or links that cannot be listed, goes to `OnRevokeError`; the
-  deletion stands. The admin user deletion is
-  unchanged.
+  longer existed (401). Each link is deleted before its grant is revoked, so
+  the token is not left at rest however the revocation goes. A failed
+  revocation, a link of such a provider without a kept token, a link that
+  cannot be deleted, or links that cannot be listed, goes to `OnRevokeError`;
+  the deletion stands. The admin user deletion is unchanged unless
+  `AdminOptions.DeleteUserRevokesProviderGrants` is set.
+- A link written again for a provider account already bound — an explicit
+  link (`HandleCallback` with a user to link to) or `POST <prefix>/link-verify`
+  — carries over the refresh token the replaced link kept, instead of
+  dropping it and leaving the grant unrevocable.
 
 ### Native sign-in with a provider id token
 

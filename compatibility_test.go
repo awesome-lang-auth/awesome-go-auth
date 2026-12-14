@@ -199,7 +199,7 @@ var wantClaims = map[string][]string{
 	},
 	"sign-in-with-apple-and-revocation-on-deletion": {
 		"ES256", "15777000", "authorizationCode", "RevokeURL", "is_private_email", "token_type_hint=refresh_token",
-		"OnRevokeError", "404",
+		"OnRevokeError", "404", "DeleteUserRevokesProviderGrants", "ErrLinkNotDeleted",
 	},
 	"session-step-up-and-mfa-at": {
 		"mfa_at", "POST <prefix>/2fa/step-up", "available2faMethods", "REAUTHENTICATION_REQUIRED",
