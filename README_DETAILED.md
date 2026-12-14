@@ -4710,6 +4710,15 @@ lets every administrator the access policy admits delete and promote users in
 every tenant, as the reads already let them see every tenant: a policy that
 admits per-tenant administrators should take that into account.
 
+`DELETE <admin>/api/users/{id}` deletes one row and nothing attached to it,
+as the reference does. With `AdminOptions.DeleteUserRevokesProviderGrants` it
+also settles the user's provider links the way `Auth.DeleteAccount` does: the
+links are read before the row goes, each one is deleted, and each refresh
+token kept for a provider with a `RevokeURL` (Sign in with Apple) is revoked
+there once; every failure goes to `OAuthWiring.OnRevokeError` and the deletion
+stands. It is for a deployment whose erasure runs on the admin route, through
+`MachineAccess`, because its users' own `DELETE <prefix>/account` is closed.
+
 ## Security Helpers
 
 Internal helpers (unexported) available for use within the package:
