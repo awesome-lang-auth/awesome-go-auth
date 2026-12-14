@@ -170,6 +170,11 @@ func (a *Adapter) oauthCallback(w http.ResponseWriter, r *http.Request) {
 type oauthNativeBody struct {
 	IDToken string `json:"idToken"`
 	Nonce   string `json:"nonce"`
+	// AuthorizationCode, GivenName and FamilyName are optional: what Sign in
+	// with Apple hands the app beside the token (OAuthNativeInput).
+	AuthorizationCode string `json:"authorizationCode"`
+	GivenName         string `json:"givenName"`
+	FamilyName        string `json:"familyName"`
 }
 
 // oauthNative answers like POST /login, because it is one: the session by
@@ -192,6 +197,10 @@ func (a *Adapter) oauthNative(w http.ResponseWriter, r *http.Request) {
 		Provider: provider,
 		IDToken:  req.IDToken,
 		Nonce:    req.Nonce,
+
+		AuthorizationCode: req.AuthorizationCode,
+		GivenName:         req.GivenName,
+		FamilyName:        req.FamilyName,
 	})
 	if err != nil {
 		var conflict *auth.OAuthAccountConflictError

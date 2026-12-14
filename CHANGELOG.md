@@ -7,6 +7,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Sign in with Apple, and the provider grant revoked on account deletion
+
+#### Added
+- `AppleProvider(clientID, redirectURL, secret)`: Apple's issuer
+  (`https://appleid.apple.com`), keys (`/auth/keys`), token endpoint
+  (`/auth/token`) and revocation endpoint (`/auth/revoke`). Native sign-in is
+  on once `NativeAudiences` names the app's bundle id (and the Services ID when
+  the web uses Sign in with Apple JS in popup mode). The preset has no
+  `AuthURL`: Apple answers a browser authorization that asks for name or email
+  with `response_mode=form_post`, which needs a POST callback this port does
+  not serve yet, so `GET /oauth/apple` answers the 404 "not configured" stub.
+- `AppleClientSecret` / `NewAppleClientSecret(teamID, keyID, p8PEM)`: mints
+  the ES256 client secret per request (`kid` the key id; `iss` the team id,
+  `aud` `https://appleid.apple.com`, `sub` the client id; default lifetime
+  5 minutes, at most `AppleClientSecretMaxTTL` = 15777000 s). Standard library
+  only; the key must be a PKCS #8 P-256 PEM, and no error echoes it.
+- `OAuthProvider.ClientSecretFunc` (a per-client minted secret, used by the
+  redirect flow's token exchange as well) and `OAuthProvider.RevokeURL`.
+- Native route, optional body fields: `authorizationCode` — for a provider
+  with a `RevokeURL` it is exchanged under the client the id token was issued
+  to (`redirect_uri` sent only for the provider's own `ClientID`), the answer's
+  id token must verify and name the same subject, and the refresh token is kept
+  on the link (`OAuthLinkedAccount.RevocationToken`, `RevocationClientID`;
+  never projected by `GET /linked-accounts`). A failed exchange does not fail
+  the sign-in (`OAuthNativeResult.RevocationTokenStored` reports it) and is
+  handed to the new `OAuthWiring.OnCodeExchangeError`
+  (`OAuthCodeExchangeFailure`, no code or token in it), so a wrong team id,
+  key id or key is visible at the first sign-in.
+  `givenName` / `familyName` — trimmed, control and format characters dropped,
+  at most 100 runes — name an account the sign-in creates (before the
+  provisioning `FieldMap`) and nothing else.
+- `OAuthUserInfo.IsPrivateEmail` (Apple's `is_private_email`, a boolean or its
+  string, or a `privaterelay.appleid.com` address in an Apple token without the
+  claim), `OAuthUserInfo.GivenName`, `FamilyName`.
+- `OAuthService.RevokeToken(ctx, provider, clientID, token)`.
+- `OAuthWiring.OnRevokeError` and `OAuthRevokeFailure`; `ErrNoRevocationToken`,
+  the failure reported for a link of a provider with a `RevokeURL` that never
+  kept a token.
+- `AdminOptions.DeleteUserRevokesProviderGrants` (off by default): `DELETE
+  <admin>/api/users/:id` reads the user's provider links before deleting the
+  row and then deals with them as `Auth.DeleteAccount` does — every link
+  deleted, each kept grant revoked once, failures to `OnRevokeError`. For a
+  deployment whose erasure runs on the admin route through `MachineAccess`
+  because the user's own `DELETE <prefix>/account` is closed. Nothing else of
+  the account deletion's cascade comes with it. Off, the route is the
+  reference's: one row.
+- `ErrLinkNotDeleted`: the `OnRevokeError` failure (wrapping the store's
+  error) for a link a deletion could not delete.
+- Deviation `sign-in-with-apple-and-revocation-on-deletion`; OpenAPI
+  `oauthNative` documents the three optional fields.
+
+#### Changed
+- `Auth.DeleteAccount` (`DELETE <prefix>/account`), with OAuth wired: after
+  `Service.DeleteAccount` succeeds, each link that kept a refresh token for a
+  provider with a `RevokeURL` is revoked once (`token_type_hint=refresh_token`)
+  and every link of the account is deleted. Before, the links stayed behind and
+  a later sign-in with the same provider account resolved to a user that no
+  longer existed (401). Each link is deleted before its grant is revoked, so
+  the token is not left at rest however the revocation goes. A failed
+  revocation, a link of such a provider without a kept token, a link that
+  cannot be deleted, or links that cannot be listed, goes to `OnRevokeError`;
+  the deletion stands. The admin user deletion is unchanged unless
+  `AdminOptions.DeleteUserRevokesProviderGrants` is set.
+- A link written again for a provider account already bound — an explicit
+  link (`HandleCallback` with a user to link to) or `POST <prefix>/link-verify`
+  — carries over the refresh token the replaced link kept, instead of
+  dropping it and leaving the grant unrevocable.
+
 ### Native sign-in with a provider id token
 
 #### Added

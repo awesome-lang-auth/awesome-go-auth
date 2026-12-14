@@ -213,6 +213,35 @@ func testOAuthNative(t *testing.T, mount Mounter) {
 		}
 	})
 
+	t.Run("givenName and familyName name the account the sign-in creates, and only that", func(t *testing.T) {
+		issuer := newFakeIDTokenIssuer(t)
+		f := newOAuthFixture(t, mount, fixtureOptions{native: issuer})
+		send := func(given string) *httptest.ResponseRecorder {
+			req := f.Request(http.MethodPost, "/oauth/"+testProvider+"/native", map[string]any{
+				"idToken": issuer.token(t), "nonce": nativeRawNonce,
+				"givenName": given, "familyName": "Rossi",
+				// A provider without a revocation endpoint ignores the code.
+				"authorizationCode": "code-nobody-exchanges",
+			})
+			req.Header.Set("X-Auth-Strategy", "bearer")
+			return f.Do(req)
+		}
+		rec := send(" Anna ")
+		AssertStatus(t, rec, http.StatusOK)
+		user := f.bearerUser(t, rec)
+		if user.FirstName != "Anna" || user.LastName != "Rossi" {
+			t.Fatalf("created account named %q %q, want Anna Rossi", user.FirstName, user.LastName)
+		}
+		rec = send("Mallory")
+		AssertStatus(t, rec, http.StatusOK)
+		if got := f.bearerUser(t, rec).FirstName; got != "Anna" {
+			t.Fatalf("a later sign-in renamed the account to %q", got)
+		}
+		if link, err := f.links.FindByProvider(context.Background(), testProvider, "acme-1"); err != nil || link.RevocationToken != "" {
+			t.Fatalf("link = %+v (%v), want no revocation token for a provider without RevokeURL", link, err)
+		}
+	})
+
 	t.Run("without X-Auth-Strategy the session is set as cookies", func(t *testing.T) {
 		issuer := newFakeIDTokenIssuer(t)
 		f := newOAuthFixture(t, mount, fixtureOptions{native: issuer})

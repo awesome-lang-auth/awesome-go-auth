@@ -722,6 +722,36 @@ func CompatibilityNotes() APICompatibilityNotes {
 					"WebView or a custom URL scheme to get a session, and gets cookies it cannot use.",
 			},
 			{
+				ID:    "sign-in-with-apple-and-revocation-on-deletion",
+				Title: "Sign in with Apple, and the provider grant revoked when the account is deleted",
+				Surface: "`AppleProvider`, `AppleClientSecret`; `OAuthProvider.ClientSecretFunc`, `RevokeURL`; the native route's " +
+					"optional `authorizationCode`, `givenName`, `familyName`; `OAuthLinkedAccount.RevocationToken`; " +
+					"`OAuthService.RevokeToken`; `Auth.DeleteAccount` (`DELETE <prefix>/account`); " +
+					"`AdminOptions.DeleteUserRevokesProviderGrants` (`DELETE <admin>/api/users/:id`); `OAuthWiring.OnRevokeError`, " +
+					"`OnCodeExchangeError`; `ErrNoRevocationToken`, `ErrLinkNotDeleted`",
+				Behaviour: "The apple preset carries Apple's issuer `https://appleid.apple.com`, its keys, `/auth/token` and " +
+					"`/auth/revoke`, and mints its client secret per request: an ES256 JWT (`kid` the key id; `iss` the team id, " +
+					"`aud` `https://appleid.apple.com`, `sub` the client id; at most 15777000 seconds) signed with the .p8 key. " +
+					"Apple's id token signs in through `POST /oauth/apple/native`; `email_verified` and `is_private_email` are read " +
+					"as booleans or their strings, and a relay address is the account's verified address (`OAuthUserInfo.IsPrivateEmail`). " +
+					"For a provider with a `RevokeURL` the route exchanges an `authorizationCode` under the client the id token was " +
+					"issued to and keeps the refresh token on the link, never projected; a failed exchange does not fail the " +
+					"sign-in and is handed to `OnCodeExchangeError`. `givenName` and `familyName` name an account the sign-in creates " +
+					"and nothing else. A link bound again to the same provider account keeps the token. Deleting the account deletes " +
+					"its links (read before the deletion) and revokes each kept token once (`token_type_hint=refresh_token`); a " +
+					"revocation that fails, a link of such a provider that kept no token (`ErrNoRevocationToken`) or a link that " +
+					"cannot be deleted (`ErrLinkNotDeleted`) is handed to `OnRevokeError` and the deletion stands. The admin " +
+					"deletion does the same only with `DeleteUserRevokesProviderGrants`, off by default, and without the rest of " +
+					"the account deletion's cascade. The preset has no authorization " +
+					"URL: `GET /oauth/apple` is the 404 \"not configured\" stub, because Apple's `form_post` answer needs a POST callback.",
+				Reference: "Has no Apple strategy and no token revocation; its account deletion clears sessions, roles, tenants, " +
+					"metadata and the user, and leaves the linked accounts and any provider grant behind.",
+				Citations: []string{"generic-oauth.strategy.ts:39-78", "auth.router.ts:1597-1636"},
+				Why: "An app that offers Google sign-in on iOS must offer Sign in with Apple too (App Store Review Guideline 4.8), " +
+					"and an app with account deletion must revoke the user's Apple tokens when the account goes (Guideline " +
+					"5.1.1(v)); a link left behind also resolves the provider account to a user that no longer exists.",
+			},
+			{
 				ID:    "changing-a-second-factor-asks-for-a-recent-one",
 				Title: "Changing an account's second factor asks for a recent one",
 				Surface: "`POST <prefix>/2fa/setup` and `POST <prefix>/2fa/verify-setup` with an access token, " +

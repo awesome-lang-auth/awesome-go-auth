@@ -237,7 +237,7 @@ func (a *Auth) adminWriteRegistered(route adminWriteRoute) bool {
 func (a *Auth) serveAdminWrite(w http.ResponseWriter, r *http.Request, cfg HTTPConfig, route adminWriteRoute, params adminWriteParams) {
 	switch route {
 	case adminWriteDeleteUser:
-		a.adminDeleteUser(w, r, params.ID)
+		a.adminDeleteUser(w, r, cfg, params.ID)
 	case adminWriteTwoFAPolicy:
 		a.adminSetTwoFAPolicy(w, r)
 	case adminWriteUserMetadata:
@@ -315,16 +315,32 @@ func (a *Auth) serveAdminWrite(w http.ResponseWriter, r *http.Request, cfg HTTPC
 // always passed, so a single-tenant deployment and an unknown id answer
 // exactly as before. Only the tenant is looked up: the route still answers no
 // 404 of its own, and still deletes one row and nothing attached to it.
-func (a *Auth) adminDeleteUser(w http.ResponseWriter, r *http.Request, id string) {
+//
+// # The provider grants, when asked
+//
+// AdminOptions.DeleteUserRevokesProviderGrants is the one exception, and it is
+// opt-in: with it, and OAuth wired with a LinkedAccountStore, the user's links
+// are read before the row goes and dealt with after it exactly as
+// Auth.DeleteAccount deals with them (settleProviderLinks) — each kept grant
+// revoked once, each link deleted, every failure to OnRevokeError. They are
+// read first because a store's DeleteUser may sweep them itself (the DynamoDB
+// store does), and the refresh token would go with them unrevoked. A delete
+// that fails revokes nothing: the account may still be there.
+func (a *Auth) adminDeleteUser(w http.ResponseWriter, r *http.Request, cfg HTTPConfig, id string) {
 	store, ok := a.service.users.(UserAccountStore)
 	if !ok {
 		writeAdminError(w, http.StatusNotImplemented, "IUserStore.deleteUser is not implemented")
 		return
 	}
+	var links accountLinks
+	if cfg.Admin.DeleteUserRevokesProviderGrants {
+		links = a.readAccountLinks(r.Context(), id)
+	}
 	if err := store.DeleteUser(r.Context(), id, a.adminUserTenant(r.Context(), id)); err != nil {
 		writeAdminError(w, http.StatusInternalServerError, "Internal server error")
 		return
 	}
+	a.settleProviderLinks(r.Context(), id, links)
 	writeAdminSuccess(w)
 }
 

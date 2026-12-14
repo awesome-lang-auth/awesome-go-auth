@@ -277,6 +277,46 @@ type OAuthWiring struct {
 	// mail transport. The route answers success either way, as the reference
 	// does when no transport is configured.
 	DeliverLinkToken func(ctx context.Context, delivery LinkTokenDelivery) error
+	// OnRevokeError is told about every provider grant Auth.DeleteAccount
+	// (or DELETE <admin>/api/users/:id with
+	// AdminOptions.DeleteUserRevokesProviderGrants) could not revoke: a
+	// revocation endpoint that failed or could not be reached, a link of a
+	// provider with a RevokeURL that kept no refresh token
+	// (ErrNoRevocationToken), a link that could not be deleted
+	// (ErrLinkNotDeleted), or a store that could not list the account's
+	// links. The
+	// deletion itself has already succeeded and stays done — erasure is not
+	// held hostage by a provider outage — so this is where a deployment logs
+	// it, alerts on it or queues a retry. nil drops the failure silently.
+	OnRevokeError func(ctx context.Context, failure OAuthRevokeFailure)
+	// OnCodeExchangeError is told about a native sign-in whose
+	// authorizationCode could not be turned into a kept refresh token, for a
+	// provider with a RevokeURL: the provider refused the code or the client
+	// secret (a wrong team id, key id or key shows up here and nowhere else),
+	// the answer named another subject, or the link could not be written. The
+	// sign-in itself has succeeded. The failure carries neither the code nor
+	// any token. nil drops it silently.
+	OnCodeExchangeError func(ctx context.Context, failure OAuthCodeExchangeFailure)
+}
+
+// OAuthCodeExchangeFailure is one authorization code a native sign-in could
+// not exchange for a kept refresh token.
+type OAuthCodeExchangeFailure struct {
+	UserID            string
+	Provider          string
+	ProviderAccountID string
+	Err               error
+}
+
+// OAuthRevokeFailure is one grant a deletion could not revoke, or one link it
+// could not delete. ProviderAccountID is empty when the failure was listing
+// the links at all; Err is ErrNoRevocationToken for a link that never kept a
+// token, and wraps ErrLinkNotDeleted for a link left in the store.
+type OAuthRevokeFailure struct {
+	UserID            string
+	Provider          string
+	ProviderAccountID string
+	Err               error
 }
 
 // LinkTokenDelivery is the payload handed to OAuthWiring.DeliverLinkToken. The
@@ -1239,14 +1279,16 @@ func (a *Auth) LinkVerify(ctx context.Context, in LinkVerifyInput) (LinkVerifyRe
 	// Email is stored, not derived on read: the reference's linkAccount here passes
 	// `email` alongside the provider account id (auth.router.ts:1578-1583), and
 	// GET /linked-accounts is what renders it.
-	if err := wiring.LinkedAccounts.Save(ctx, OAuthLinkedAccount{
+	link := OAuthLinkedAccount{
 		ID:         linkID,
 		UserID:     meta.UserID,
 		Provider:   meta.Provider,
 		ProviderID: providerAccountID,
 		Email:      meta.Email,
 		CreatedAt:  time.Now(),
-	}); err != nil {
+	}
+	carryKeptGrant(ctx, wiring.LinkedAccounts, &link)
+	if err := wiring.LinkedAccounts.Save(ctx, link); err != nil {
 		return LinkVerifyResult{}, err
 	}
 	// Single use: the token dies with the link it created.
