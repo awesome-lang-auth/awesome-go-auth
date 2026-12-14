@@ -279,15 +279,35 @@ type OAuthWiring struct {
 	DeliverLinkToken func(ctx context.Context, delivery LinkTokenDelivery) error
 	// OnRevokeError is told about every provider grant Auth.DeleteAccount
 	// could not revoke: a revocation endpoint that failed or could not be
-	// reached, or a store that could not list the account's links. The
+	// reached, a link of a provider with a RevokeURL that kept no refresh
+	// token (ErrNoRevocationToken), or a store that could not list the
+	// account's links. The
 	// deletion itself has already succeeded and stays done — erasure is not
 	// held hostage by a provider outage — so this is where a deployment logs
 	// it, alerts on it or queues a retry. nil drops the failure silently.
 	OnRevokeError func(ctx context.Context, failure OAuthRevokeFailure)
+	// OnCodeExchangeError is told about a native sign-in whose
+	// authorizationCode could not be turned into a kept refresh token, for a
+	// provider with a RevokeURL: the provider refused the code or the client
+	// secret (a wrong team id, key id or key shows up here and nowhere else),
+	// the answer named another subject, or the link could not be written. The
+	// sign-in itself has succeeded. The failure carries neither the code nor
+	// any token. nil drops it silently.
+	OnCodeExchangeError func(ctx context.Context, failure OAuthCodeExchangeFailure)
+}
+
+// OAuthCodeExchangeFailure is one authorization code a native sign-in could
+// not exchange for a kept refresh token.
+type OAuthCodeExchangeFailure struct {
+	UserID            string
+	Provider          string
+	ProviderAccountID string
+	Err               error
 }
 
 // OAuthRevokeFailure is one grant Auth.DeleteAccount could not revoke.
-// ProviderAccountID is empty when the failure was listing the links at all.
+// ProviderAccountID is empty when the failure was listing the links at all;
+// Err is ErrNoRevocationToken for a link that never kept a token.
 type OAuthRevokeFailure struct {
 	UserID            string
 	Provider          string

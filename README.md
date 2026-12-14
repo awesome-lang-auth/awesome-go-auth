@@ -832,7 +832,8 @@ revision the whole contract was extracted from.
   `OAuthProvider.ClientSecretFunc`, `RevokeURL`; the native route's optional
   `authorizationCode`, `givenName`, `familyName`;
   `OAuthLinkedAccount.RevocationToken`; `OAuthService.RevokeToken`;
-  `Auth.DeleteAccount` (`DELETE <prefix>/account`); `OAuthWiring.OnRevokeError`.
+  `Auth.DeleteAccount` (`DELETE <prefix>/account`); `OAuthWiring.OnRevokeError`,
+  `OnCodeExchangeError`.
 - **This port**: The apple preset carries Apple's issuer
   `https://appleid.apple.com`, its keys, `/auth/token` and `/auth/revoke`, and
   mints its client secret per request: an ES256 JWT (`kid` the key id; `iss` the
@@ -843,12 +844,14 @@ revision the whole contract was extracted from.
   address (`OAuthUserInfo.IsPrivateEmail`). For a provider with a `RevokeURL`
   the route exchanges an `authorizationCode` under the client the id token was
   issued to and keeps the refresh token on the link, never projected; a failed
-  exchange does not fail the sign-in. `givenName` and `familyName` name an
-  account the sign-in creates and nothing else. Deleting the account revokes
-  each kept token once (`token_type_hint=refresh_token`) and deletes the
-  account's links; a revocation that fails is handed to `OnRevokeError` and the
-  deletion stands. The preset has no authorization URL: `GET /oauth/apple` is
-  the 404 "not configured" stub, because Apple's `form_post` answer needs a POST
+  exchange does not fail the sign-in and is handed to `OnCodeExchangeError`.
+  `givenName` and `familyName` name an account the sign-in creates and nothing
+  else. Deleting the account revokes each kept token once
+  (`token_type_hint=refresh_token`) and deletes the account's links; a
+  revocation that fails, or a link of such a provider that kept no token
+  (`ErrNoRevocationToken`), is handed to `OnRevokeError` and the deletion
+  stands. The preset has no authorization URL: `GET /oauth/apple` is the 404
+  "not configured" stub, because Apple's `form_post` answer needs a POST
   callback.
 - **The reference**: Has no Apple strategy and no token revocation; its account
   deletion clears sessions, roles, tenants, metadata and the user, and leaves

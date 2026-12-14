@@ -317,11 +317,12 @@ func (f *fakeApple) provider(t *testing.T) OAuthProvider {
 }
 
 type appleFixture struct {
-	apple    *fakeApple
-	auth     *Auth
-	links    *MemoryLinkedAccounts
-	failures []OAuthRevokeFailure
-	mu       sync.Mutex
+	apple     *fakeApple
+	auth      *Auth
+	links     *MemoryLinkedAccounts
+	failures  []OAuthRevokeFailure
+	exchanges []OAuthCodeExchangeFailure
+	mu        sync.Mutex
 }
 
 func newAppleFixture(t *testing.T, policy *OAuthProvisioning, extra ...OAuthProvider) *appleFixture {
@@ -343,6 +344,11 @@ func newAppleFixture(t *testing.T, policy *OAuthProvisioning, extra ...OAuthProv
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.failures = append(f.failures, failure)
+		},
+		OnCodeExchangeError: func(_ context.Context, failure OAuthCodeExchangeFailure) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.exchanges = append(f.exchanges, failure)
 		},
 	}))
 	if err != nil {
@@ -377,6 +383,12 @@ func (f *appleFixture) appleLink(t *testing.T) OAuthLinkedAccount {
 		t.Fatalf("no apple link: %v", err)
 	}
 	return link
+}
+
+func (f *appleFixture) exchangeFailures() []OAuthCodeExchangeFailure {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]OAuthCodeExchangeFailure(nil), f.exchanges...)
 }
 
 func (f *appleFixture) revokeFailures() []OAuthRevokeFailure {
@@ -657,6 +669,15 @@ func TestAppleAuthorizationCodeKeepsTheRefreshTokenOnTheLink(t *testing.T) {
 		if result.RevocationTokenStored || f.appleLink(t).RevocationToken != "" {
 			t.Fatal("a refused exchange stored a token")
 		}
+		// Reported, so a wrong team id, key id or key is not invisible; the
+		// report carries neither the code nor any token.
+		got := f.exchangeFailures()
+		if len(got) != 1 || got[0].Provider != "apple" || got[0].ProviderAccountID != appleTestSub || got[0].UserID != result.User.ID || got[0].Err == nil {
+			t.Fatalf("exchange failures = %+v, want one naming the apple sign-in", got)
+		}
+		if strings.Contains(got[0].Err.Error(), "spent") {
+			t.Fatalf("the failure carries the code: %v", got[0].Err)
+		}
 	})
 	t.Run("a code issued to somebody else is not kept", func(t *testing.T) {
 		f := newAppleFixture(t, nil)
@@ -665,6 +686,9 @@ func TestAppleAuthorizationCodeKeepsTheRefreshTokenOnTheLink(t *testing.T) {
 		result := f.signIn(t, OAuthNativeInput{IDToken: f.apple.sign(f.apple.claims()), AuthorizationCode: code})
 		if result.RevocationTokenStored || f.appleLink(t).RevocationToken != "" {
 			t.Fatal("a refresh token for another subject was bound to this account")
+		}
+		if n := len(f.exchangeFailures()); n != 1 {
+			t.Fatalf("%d exchange failures reported, want 1", n)
 		}
 	})
 	t.Run("a later sign-in without a code keeps the token", func(t *testing.T) {
@@ -736,6 +760,11 @@ func TestDeletionRevokesNothingThatWasNotKept(t *testing.T) {
 		if n := len(f.apple.revokes()); n != 0 {
 			t.Fatalf("revoke called %d times, want 0", n)
 		}
+		// Nothing to revoke is said out loud: the grant stays alive at Apple.
+		failures := f.revokeFailures()
+		if len(failures) != 1 || !errors.Is(failures[0].Err, ErrNoRevocationToken) || failures[0].ProviderAccountID != appleTestSub {
+			t.Fatalf("failures = %+v, want one ErrNoRevocationToken for the apple link", failures)
+		}
 		if _, err := f.links.FindByProvider(context.Background(), "apple", appleTestSub); err == nil {
 			t.Fatal("the link survived the deletion")
 		}
@@ -752,6 +781,9 @@ func TestDeletionRevokesNothingThatWasNotKept(t *testing.T) {
 		if n := len(f.apple.revokes()); n != 0 {
 			t.Fatalf("revoke called %d times, want 0", n)
 		}
+		if failures := f.revokeFailures(); len(failures) != 0 {
+			t.Fatalf("failures = %+v, want none: there was no grant to revoke", failures)
+		}
 	})
 	t.Run("a provider without a revocation endpoint", func(t *testing.T) {
 		f := newAppleFixture(t, nil)
@@ -765,6 +797,9 @@ func TestDeletionRevokesNothingThatWasNotKept(t *testing.T) {
 		}
 		if n := len(f.apple.revokes()); n != 0 {
 			t.Fatalf("revoke called %d times, want 0", n)
+		}
+		if failures := f.revokeFailures(); len(failures) != 0 {
+			t.Fatalf("failures = %+v, want none: there was no grant to revoke", failures)
 		}
 	})
 }

@@ -726,7 +726,8 @@ func CompatibilityNotes() APICompatibilityNotes {
 				Title: "Sign in with Apple, and the provider grant revoked when the account is deleted",
 				Surface: "`AppleProvider`, `AppleClientSecret`; `OAuthProvider.ClientSecretFunc`, `RevokeURL`; the native route's " +
 					"optional `authorizationCode`, `givenName`, `familyName`; `OAuthLinkedAccount.RevocationToken`; " +
-					"`OAuthService.RevokeToken`; `Auth.DeleteAccount` (`DELETE <prefix>/account`); `OAuthWiring.OnRevokeError`",
+					"`OAuthService.RevokeToken`; `Auth.DeleteAccount` (`DELETE <prefix>/account`); `OAuthWiring.OnRevokeError`, " +
+					"`OnCodeExchangeError`",
 				Behaviour: "The apple preset carries Apple's issuer `https://appleid.apple.com`, its keys, `/auth/token` and " +
 					"`/auth/revoke`, and mints its client secret per request: an ES256 JWT (`kid` the key id; `iss` the team id, " +
 					"`aud` `https://appleid.apple.com`, `sub` the client id; at most 15777000 seconds) signed with the .p8 key. " +
@@ -734,9 +735,10 @@ func CompatibilityNotes() APICompatibilityNotes {
 					"as booleans or their strings, and a relay address is the account's verified address (`OAuthUserInfo.IsPrivateEmail`). " +
 					"For a provider with a `RevokeURL` the route exchanges an `authorizationCode` under the client the id token was " +
 					"issued to and keeps the refresh token on the link, never projected; a failed exchange does not fail the " +
-					"sign-in. `givenName` and `familyName` name an account the sign-in creates and nothing else. Deleting the " +
-					"account revokes each kept token once (`token_type_hint=refresh_token`) and deletes the account's links; a " +
-					"revocation that fails is handed to `OnRevokeError` and the deletion stands. The preset has no authorization " +
+					"sign-in and is handed to `OnCodeExchangeError`. `givenName` and `familyName` name an account the sign-in creates " +
+					"and nothing else. Deleting the account revokes each kept token once (`token_type_hint=refresh_token`) and " +
+					"deletes the account's links; a revocation that fails, or a link of such a provider that kept no token " +
+					"(`ErrNoRevocationToken`), is handed to `OnRevokeError` and the deletion stands. The preset has no authorization " +
 					"URL: `GET /oauth/apple` is the 404 \"not configured\" stub, because Apple's `form_post` answer needs a POST callback.",
 				Reference: "Has no Apple strategy and no token revocation; its account deletion clears sessions, roles, tenants, " +
 					"metadata and the user, and leaves the linked accounts and any provider grant behind.",

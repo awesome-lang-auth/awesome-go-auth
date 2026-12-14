@@ -24,7 +24,7 @@ import (
 // secret Apple authenticates a client with, the exchange of the authorization
 // code a native sign-in may carry, and the revocation of the grant when the
 // account is deleted. The reference has no Apple strategy; the deviation is
-// registered as sign-in-with-apple-preset (compatibility.go).
+// registered as sign-in-with-apple-and-revocation-on-deletion (compatibility.go).
 //
 // Apple's REST API (developer.apple.com, "Sign in with Apple REST API"):
 //
@@ -405,25 +405,43 @@ func oauthErrorSuffix(body []byte) string {
 
 // ── the native route's refresh token, and the revocation ─────────────────────
 
+// ErrNoRevocationToken is the OAuthRevokeFailure.Err of a link Auth.DeleteAccount
+// could not revoke because no refresh token was ever kept for it: the provider
+// has a RevokeURL, but every native sign-in of that account came without an
+// authorizationCode, or every exchange failed (OAuthWiring.OnCodeExchangeError
+// said so at the time). The grant stays alive at the provider.
+var ErrNoRevocationToken = errors.New("auth: no refresh token was kept for this provider account, so its grant could not be revoked")
+
 // keepRevocationToken exchanges a native sign-in's authorization code and
-// writes the refresh token onto the provider account's link. Every failure is
-// swallowed into false: the id token has already proved who signed in.
+// writes the refresh token onto the provider account's link. A failure does
+// not fail the sign-in — the id token has already proved who signed in — but
+// it is reported to OAuthWiring.OnCodeExchangeError: a wrong team id, key id
+// or key would otherwise be invisible until a deletion found nothing to revoke.
 func (a *Auth) keepRevocationToken(ctx context.Context, wiring *OAuthWiring, p OAuthProvider, info OAuthUserInfo, userID, code string) bool {
 	if p.RevokeURL == "" || strings.TrimSpace(code) == "" {
+		return false
+	}
+	report := func(err error) bool {
+		if wiring.OnCodeExchangeError != nil {
+			wiring.OnCodeExchangeError(ctx, OAuthCodeExchangeFailure{UserID: userID, Provider: p.Name, ProviderAccountID: info.ProviderID, Err: err})
+		}
 		return false
 	}
 	clientID := nativeClientID(info.Raw)
 	refresh, err := wiring.Service.exchangeNativeCode(ctx, p, clientID, info.ProviderID, strings.TrimSpace(code))
 	if err != nil {
-		return false
+		return report(err)
 	}
 	link, err := wiring.LinkedAccounts.FindByProvider(ctx, p.Name, info.ProviderID)
 	if err != nil || link.UserID != userID {
-		return false
+		return report(errors.New("auth: the provider account's link was not found after the sign-in"))
 	}
 	link.RevocationToken = refresh
 	link.RevocationClientID = clientID
-	return wiring.LinkedAccounts.Save(ctx, link) == nil
+	if err := wiring.LinkedAccounts.Save(ctx, link); err != nil {
+		return report(fmt.Errorf("auth: keep the refresh token on the link: %w", err))
+	}
+	return true
 }
 
 // DeleteAccount deletes the account (Service.DeleteAccount) and then, when
@@ -433,7 +451,8 @@ func (a *Auth) keepRevocationToken(ctx context.Context, wiring *OAuthWiring, p O
 // can sign up again rather than resolving to an account that no longer exists.
 //
 // The links are read before the deletion and dealt with after it. A
-// revocation that fails, or a store that cannot list the links, does not undo
+// revocation that fails, a link of such a provider that kept no token
+// (ErrNoRevocationToken), or a store that cannot list the links, does not undo
 // or fail the deletion: it is reported to OAuthWiring.OnRevokeError.
 func (a *Auth) DeleteAccount(ctx context.Context, in DeleteAccountInput) error {
 	var (
@@ -458,9 +477,13 @@ func (a *Auth) DeleteAccount(ctx context.Context, in DeleteAccountInput) error {
 		if link.UserID != in.UserID {
 			continue
 		}
-		if link.RevocationToken != "" && a.oauth.Service != nil {
+		if a.oauth.Service != nil {
 			if p, ok := a.oauth.Service.providers[link.Provider]; ok && p.RevokeURL != "" {
-				if err := a.oauth.Service.RevokeToken(ctx, link.Provider, link.RevocationClientID, link.RevocationToken); err != nil {
+				err := ErrNoRevocationToken
+				if link.RevocationToken != "" {
+					err = a.oauth.Service.RevokeToken(ctx, link.Provider, link.RevocationClientID, link.RevocationToken)
+				}
+				if err != nil {
 					a.reportRevokeFailure(ctx, OAuthRevokeFailure{UserID: in.UserID, Provider: link.Provider, ProviderAccountID: link.ProviderID, Err: err})
 				}
 			}

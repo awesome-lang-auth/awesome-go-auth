@@ -31,7 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   id token must verify and name the same subject, and the refresh token is kept
   on the link (`OAuthLinkedAccount.RevocationToken`, `RevocationClientID`;
   never projected by `GET /linked-accounts`). A failed exchange does not fail
-  the sign-in (`OAuthNativeResult.RevocationTokenStored` reports it).
+  the sign-in (`OAuthNativeResult.RevocationTokenStored` reports it) and is
+  handed to the new `OAuthWiring.OnCodeExchangeError`
+  (`OAuthCodeExchangeFailure`, no code or token in it), so a wrong team id,
+  key id or key is visible at the first sign-in.
   `givenName` / `familyName` — trimmed, control and format characters dropped,
   at most 100 runes — name an account the sign-in creates (before the
   provisioning `FieldMap`) and nothing else.
@@ -39,7 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   string, or a `privaterelay.appleid.com` address in an Apple token without the
   claim), `OAuthUserInfo.GivenName`, `FamilyName`.
 - `OAuthService.RevokeToken(ctx, provider, clientID, token)`.
-- `OAuthWiring.OnRevokeError` and `OAuthRevokeFailure`.
+- `OAuthWiring.OnRevokeError` and `OAuthRevokeFailure`; `ErrNoRevocationToken`,
+  the failure reported for a link of a provider with a `RevokeURL` that never
+  kept a token.
 - Deviation `sign-in-with-apple-and-revocation-on-deletion`; OpenAPI
   `oauthNative` documents the three optional fields.
 
@@ -49,8 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider with a `RevokeURL` is revoked once (`token_type_hint=refresh_token`)
   and every link of the account is deleted. Before, the links stayed behind and
   a later sign-in with the same provider account resolved to a user that no
-  longer existed (401). A failed revocation, or links that cannot be listed,
-  goes to `OnRevokeError`; the deletion stands. The admin user deletion is
+  longer existed (401). A failed revocation, a link of such a provider without
+  a kept token, or links that cannot be listed, goes to `OnRevokeError`; the
+  deletion stands. The admin user deletion is
   unchanged.
 
 ### Native sign-in with a provider id token
