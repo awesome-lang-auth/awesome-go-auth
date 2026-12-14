@@ -326,10 +326,89 @@ type OAuthNativeResult struct {
 // map onto the wire through OAuthHTTPError, except the account conflict, which
 // is *OAuthAccountConflictError and is answered by WriteOAuthNativeConflict.
 func (a *Auth) OAuthNative(ctx context.Context, in OAuthNativeInput) (OAuthNativeResult, error) {
-	// Not built yet: the wire cases in adapter/internal/wiretest/oauth_native.go
-	// fail against this.
-	_, _ = ctx, in
-	return OAuthNativeResult{}, errStoreNotConfigured
+	wiring, err := a.requireProvider(in.Provider)
+	if err != nil {
+		return OAuthNativeResult{}, err
+	}
+	if p := wiring.Service.providers[in.Provider]; !p.nativeConfigured() {
+		return OAuthNativeResult{}, oauthNotConfiguredError{provider: in.Provider}
+	}
+	// Both stores, unlike the callback: the replay record lives in the stash,
+	// and a native sign-in that could be replayed for the life of the token is
+	// not offered.
+	if wiring.LinkedAccounts == nil || wiring.PendingLinks == nil {
+		return OAuthNativeResult{}, errStoreNotConfigured
+	}
+	idToken := strings.TrimSpace(in.IDToken)
+	if idToken == "" {
+		return OAuthNativeResult{}, errIDTokenRequired
+	}
+	if in.Nonce == "" {
+		return OAuthNativeResult{}, errNonceRequired
+	}
+	if len(idToken) > maxNativeIDTokenLength {
+		return OAuthNativeResult{}, fmt.Errorf("%w: token too long", errOAuthIDTokenInvalid)
+	}
+	if n := len(in.Nonce); n < minNativeNonceLength || n > maxNativeNonceLength {
+		return OAuthNativeResult{}, errOAuthNonceMismatch
+	}
+	info, expiresAt, err := wiring.Service.verifyNativeIDToken(ctx, in.Provider, idToken, in.Nonce)
+	if err != nil {
+		return OAuthNativeResult{}, err
+	}
+
+	// Spent once. The record outlives the token by nothing: once exp has
+	// passed, the token is refused on its own.
+	key := nativeReplayKey(idToken)
+	if _, err := wiring.PendingLinks.Get(ctx, key); err == nil {
+		return OAuthNativeResult{}, errOAuthIDTokenReplayed
+	}
+	ttl := time.Until(expiresAt)
+	if ttl < time.Second {
+		ttl = time.Second
+	}
+	if err := wiring.PendingLinks.Save(ctx, key, OAuthPendingMeta{
+		Provider:  in.Provider,
+		TenantID:  wiring.TenantID,
+		ExpiresAt: expiresAt,
+	}, ttl); err != nil {
+		return OAuthNativeResult{}, err
+	}
+
+	user, err := wiring.Service.resolveCallbackUser(ctx, a.service, wiring.LinkedAccounts, info, wiring.TenantID, "", wiring.provisioning())
+	if err != nil {
+		a.publishOAuthConflict(ctx, in.Provider, err)
+		a.stashAccountConflict(ctx, wiring, in.Provider, wiring.TenantID, err)
+		return OAuthNativeResult{}, err
+	}
+	if a.service.requiresTwoFactor(user) {
+		// The body form of the challenge, as POST /login answers it: this
+		// answer is a body, not a URL, so the enrolment token may travel in it.
+		challenge, err := a.service.twoFactorChallenge(ctx, user, []string{AMROAuth})
+		if err != nil {
+			return OAuthNativeResult{}, err
+		}
+		return OAuthNativeResult{User: user, Challenge: challenge}, nil
+	}
+	tokens, err := a.service.newSessionTokens(ctx, user, []string{AMROAuth})
+	if err != nil {
+		return OAuthNativeResult{}, err
+	}
+	// The callback's success event, with the provider resolved the same way;
+	// a native sign-in redirects nowhere, so redirectTo is empty.
+	a.service.publish(ctx, func() Event {
+		provider := user.LoginProvider
+		if provider == "" {
+			provider = in.Provider
+		}
+		return Event{
+			Name:      EventAuthOAuthSuccess,
+			UserID:    user.ID,
+			SessionID: a.service.sessionIDOf(tokens),
+			Data:      map[string]any{"provider": provider, "redirectTo": ""},
+		}
+	})
+	return OAuthNativeResult{User: user, Tokens: tokens}, nil
 }
 
 type oauthNativeConflictBody struct {
