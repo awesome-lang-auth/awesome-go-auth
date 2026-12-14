@@ -41,7 +41,13 @@ import (
 //     serves both providers.
 //  4. The token is spent once: a hash of it is recorded in the PendingLinkStore
 //     until its own exp, and a second presentation is refused. The route
-//     therefore needs that store, as it needs the LinkedAccountStore.
+//     therefore needs that store, as it needs the LinkedAccountStore. The
+//     interface offers no conditional write, so the check is a read and then a
+//     write: two presentations of one token racing each other can both pass.
+//     Either needs the raw nonce as well as the token, so the race helps only
+//     someone who already holds what the honest client holds. The token is
+//     spent before the account is resolved: after a 409 conflict, or a refusal
+//     by the provisioning policy, the app asks the provider for a fresh token.
 //
 // Only then is the identity resolved, by the very resolution the redirect
 // callback uses (resolveCallbackUser under OAuthWiring.Provisioning): an

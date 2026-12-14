@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The single-use record is a read then a write on the `PendingLinkStore`, which
   has no conditional write: two presentations of the same token racing inside
   one round trip can both pass. The nonce binding still holds for both.
+- The token is spent before the account is resolved, so after a `409`
+  conflict (or a refusal by the provisioning policy) the app asks the provider
+  for a fresh id token once the link is confirmed.
 - The route is not CSRF-exempt. Native clients send no cookies and are not
   checked; a browser request that carries an access-token cookie needs the
   CSRF pair, as any cookie-authenticated unsafe request does.
