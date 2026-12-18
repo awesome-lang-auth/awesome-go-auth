@@ -450,6 +450,24 @@ type AdminOptions struct {
 	// row, and nothing attached to it. See the
 	// sign-in-with-apple-and-revocation-on-deletion deviation.
 	DeleteUserRevokesProviderGrants bool
+	// DeleteUserEmitsEvent makes DELETE <admin>/api/users/:id publish the
+	// EventUserDeleted (identity.user.deleted) that Auth.DeleteAccount
+	// publishes on DELETE <prefix>/account: the same Event — the name and the
+	// user id, no tenant, no data — on the same Config.Events bus, so every
+	// subscriber of the user's own deletion (a webhook subscription among
+	// them) receives it from the admin route too, in the same payload. It is
+	// published once the row is deleted, after the provider grants when
+	// DeleteUserRevokesProviderGrants is also set; a delete that fails
+	// publishes nothing. The request provenance (correlation id, IP, user
+	// agent) is the admin request's, read the way the role routes read it
+	// (publishAdminEvent). Nothing else of Auth.DeleteAccount comes with it.
+	//
+	// It is for a deployment whose erasure runs on the admin route, called by
+	// a back-office service through MachineAccess, while services downstream
+	// keep a projection of the user that the deletion has to reach. False, the
+	// default, is the reference's route exactly: it publishes nothing. See the
+	// admin-user-deletion-emits-user-deleted deviation.
+	DeleteUserEmitsEvent bool
 }
 
 // AdminPath is AdminOptions.Path resolved: the configured value normalised the

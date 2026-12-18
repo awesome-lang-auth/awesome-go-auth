@@ -49,7 +49,8 @@ import (
 // The two user↔role routes raise identity.role.assigned and
 // identity.role.revoked (node-auth admin.router.ts:1002, :1020). The other
 // fourteen raise nothing, and that is the dev line's map rather than an
-// omission: no admin route publishes a user deleted, a session revoked, a
+// omission: no admin route publishes a user deleted (unless
+// AdminOptions.DeleteUserEmitsEvent asks for it), a session revoked, a
 // tenant created or a role defined, although the names for all four are
 // declared. event_publication_test.go pins the whole map.
 //
@@ -326,6 +327,14 @@ func (a *Auth) serveAdminWrite(w http.ResponseWriter, r *http.Request, cfg HTTPC
 // read first because a store's DeleteUser may sweep them itself (the DynamoDB
 // store does), and the refresh token would go with them unrevoked. A delete
 // that fails revokes nothing: the account may still be there.
+//
+// # The event, when asked
+//
+// AdminOptions.DeleteUserEmitsEvent is the other, also opt-in: with it, a
+// delete that succeeded publishes EventUserDeleted exactly as
+// Service.DeleteAccount does (the user id and nothing else), after the grants.
+// A delete that fails publishes nothing. Without it the route keeps the
+// reference's silence, which the publication map pins.
 func (a *Auth) adminDeleteUser(w http.ResponseWriter, r *http.Request, cfg HTTPConfig, id string) {
 	store, ok := a.service.users.(UserAccountStore)
 	if !ok {
@@ -341,6 +350,13 @@ func (a *Auth) adminDeleteUser(w http.ResponseWriter, r *http.Request, cfg HTTPC
 		return
 	}
 	a.settleProviderLinks(r.Context(), id, links)
+	if cfg.Admin.DeleteUserEmitsEvent {
+		// Service.DeleteAccount's payload exactly (service.go), so a
+		// subscriber cannot tell which route deleted the account.
+		a.publishAdminEvent(r, cfg, func() Event {
+			return Event{Name: EventUserDeleted, UserID: id}
+		})
+	}
 	writeAdminSuccess(w)
 }
 

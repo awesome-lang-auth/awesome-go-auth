@@ -88,6 +88,7 @@ var wantDeviationIDs = []string{
 	"session-step-up-and-mfa-at",
 	"oauth-native-id-token-sign-in",
 	"sign-in-with-apple-and-revocation-on-deletion",
+	"admin-user-deletion-emits-user-deleted",
 	"changing-a-second-factor-asks-for-a-recent-one",
 	"oauth-2fa-redirect-is-built-on-the-conflict-origin",
 	"oauth-provisioning-is-a-policy-not-a-function",
@@ -200,6 +201,9 @@ var wantClaims = map[string][]string{
 	"sign-in-with-apple-and-revocation-on-deletion": {
 		"ES256", "15777000", "authorizationCode", "RevokeURL", "is_private_email", "token_type_hint=refresh_token",
 		"OnRevokeError", "404", "DeleteUserRevokesProviderGrants", "ErrLinkNotDeleted",
+	},
+	"admin-user-deletion-emits-user-deleted": {
+		"DeleteUserEmitsEvent", "identity.user.deleted", "Config.Events", "version", "Off by default",
 	},
 	"session-step-up-and-mfa-at": {
 		"mfa_at", "POST <prefix>/2fa/step-up", "available2faMethods", "REAUTHENTICATION_REQUIRED",
