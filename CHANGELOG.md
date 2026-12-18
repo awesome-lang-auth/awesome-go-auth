@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### The admin deletion can publish the account deletion's event
+
+#### Added
+- `AdminOptions.DeleteUserEmitsEvent` (off by default): `DELETE
+  <admin>/api/users/:id` publishes `identity.user.deleted` (`EventUserDeleted`)
+  once the row is deleted, exactly as `DELETE <prefix>/account` does — the user
+  id and nothing else, on `Config.Events` — so an outgoing-webhook
+  subscription receives the same envelope (same `version`) from either route.
+  Published after the provider grants when `DeleteUserRevokesProviderGrants`
+  is also set; a deletion that fails publishes nothing; the provenance is the
+  admin request's. Off, the route publishes nothing, as before. Deviation
+  `admin-user-deletion-emits-user-deleted`.
+
 ### Sign in with Apple, and the provider grant revoked on account deletion
 
 #### Added

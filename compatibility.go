@@ -752,6 +752,25 @@ func CompatibilityNotes() APICompatibilityNotes {
 					"5.1.1(v)); a link left behind also resolves the provider account to a user that no longer exists.",
 			},
 			{
+				ID:    "admin-user-deletion-emits-user-deleted",
+				Title: "The admin deletion can publish the account deletion's event",
+				Surface: "`AdminOptions.DeleteUserEmitsEvent` (`DELETE <admin>/api/users/:id`); `EventUserDeleted` " +
+					"(`identity.user.deleted`)",
+				Behaviour: "With the option, a deletion that succeeded publishes `identity.user.deleted` on `Config.Events` " +
+					"exactly as `DELETE <prefix>/account` does — the user id and nothing else, no tenant, no data — so a " +
+					"webhook subscription receives the same envelope (same `version`) from either route. It is published " +
+					"after the provider grants when `DeleteUserRevokesProviderGrants` is also set; a deletion that fails " +
+					"publishes nothing; the request provenance is the admin request's. Off by default: the route then " +
+					"publishes nothing, as in the reference.",
+				Reference: "Deleting a user on the admin router is one store call and raises no event; the account's own " +
+					"deletion is where the deletion event belongs (the dev line publishes `identity.user.deleted` there, " +
+					"last of all).",
+				Citations: []string{"admin.router.ts:810", "auth.router.ts:1597-1636"},
+				Why: "A deployment whose erasure runs on the admin route (its users' own route closed) still has downstream " +
+					"services keeping a projection of the user, and the deletion has to reach them the way the user's own " +
+					"deletion does.",
+			},
+			{
 				ID:    "changing-a-second-factor-asks-for-a-recent-one",
 				Title: "Changing an account's second factor asks for a recent one",
 				Surface: "`POST <prefix>/2fa/setup` and `POST <prefix>/2fa/verify-setup` with an access token, " +
