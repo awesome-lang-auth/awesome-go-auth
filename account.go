@@ -194,7 +194,11 @@ func (s *Service) RevokeUserSession(ctx context.Context, userID, tenantID, sessi
 		if session.RevokedAt != nil || now.After(session.ExpiresAt) {
 			return ErrSessionNotFound
 		}
-		return store.RevokeSessionByID(ctx, handle)
+		if err := store.RevokeSessionByID(ctx, handle); err != nil {
+			return err
+		}
+		s.publishSessionsRevoked(ctx, userID, SessionRevokedByUser, handle)
+		return nil
 	}
 	return ErrSessionNotFound
 }

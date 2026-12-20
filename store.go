@@ -217,6 +217,21 @@ type UserSessionRevoker interface {
 	RevokeSessionsForUser(ctx context.Context, userID, tenantID string) error
 }
 
+// OtherSessionsRevoker is UserSessionRevoker for every session of the account
+// but one: Service.ChangePassword prefers it to listing under
+// Config.RevokeOtherSessionsOnPasswordChange, for the reasons given there, and
+// its contract is the same with keepSessionID left out of it.
+//
+// The kept session stays what it was, alive or not: the call never brings a
+// revoked session back. A keepSessionID that is empty, unknown or another
+// account's keeps nothing and is not an error, and a store that cannot tell in
+// time whether it may keep the session ends it with the others: a person signs
+// in again, and nobody stays who should not. A refresh of the kept session in
+// flight across the call succeeds.
+type OtherSessionsRevoker interface {
+	RevokeOtherSessionsForUser(ctx context.Context, userID, tenantID, keepSessionID string) error
+}
+
 // UserMetadataStore manages arbitrary key/value user metadata.
 type UserMetadataStore interface {
 	GetMetadata(ctx context.Context, userID string) (map[string]any, error)

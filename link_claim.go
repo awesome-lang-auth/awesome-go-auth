@@ -107,7 +107,9 @@ func (s *Service) claimUnverifiedAccount(ctx context.Context, user User) (User, 
 		}
 		user.PendingEmail, user.EmailChangeTokenHash, user.EmailChangeTokenExpiry = "", "", nil
 	}
-	if err := s.revokeEverySession(ctx, user); err != nil {
+	err := s.revokeEverySession(ctx, user)
+	s.announceRevokedSessionsOf(ctx, user, SessionRevokedByAccountClaim)
+	if err != nil {
 		return fail("end the sessions", err)
 	}
 	if verification, ok := s.users.(EmailVerificationStore); ok {

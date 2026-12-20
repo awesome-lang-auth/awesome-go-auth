@@ -420,7 +420,10 @@ type Config struct {
     EmailVerificationMode string                        // none|lazy|strict (default: none)
     EmailChangeTTL        time.Duration                 // default: 1h
     IssueSessionOnRegister bool                         // default: false, the reference's answer — see IssueSessionOnRegister
+    CheckEmailOnRegister  bool                          // default: false, any non-empty address; true refuses a malformed one, 400 INVALID_INPUT
     RevokeSessionsOnPasswordReset bool                  // default: false, the reference's answer — see RevokeSessionsOnPasswordReset
+    RevokeOtherSessionsOnPasswordChange bool            // default: false, the reference's answer — see RevokeOtherSessionsOnPasswordChange
+    SessionRevokedEvents  bool                          // default: false, the reference's answer — see SessionRevokedEvents
     TempTokenTTL          time.Duration                 // default: 5m; the step-up token a 2FA challenge hands the client
     EnrolmentTokenTTL     time.Duration                 // default: 0, TempTokenTTL; the enrolment token under EnrolOnLogin, 1m to 30m — see Mandatory second factor and forced enrolment
     AllowSecondFactorChangeWithoutStepUp bool           // default: false; true WEAKENS SECURITY — see Changing a second factor asks for a recent one
@@ -685,6 +688,69 @@ only as far as the two clocks agree; a store that orders both by a clock or a
 counter of its own is not exposed to that.
 `WithRevokeSessionsOnPasswordReset(true)` turns it on. Registered as the
 deviation `reset-password-can-revoke-sessions`.
+
+### `RevokeOtherSessionsOnPasswordChange`
+
+Whether a successful `POST <prefix>/change-password` (and
+`Service.ChangePassword`) also ends the account's other sessions. The session
+the request's access token belongs to is kept, so the person who changes the
+password stays signed in and everybody else is out; a direct caller names the
+one to keep in `ChangePasswordInput.SessionID`, and none is kept when it is
+empty. Off, the default and the reference's answer, every session stays alive.
+
+What it ends, and what outlives it, is what is said of a reset
+[above](#revokesessionsonpasswordreset): refresh tokens at once, a password
+login in flight with the old password, and access tokens at their expiry unless
+`SessionCheckOn` is `allcalls`. An OIDC authorization code and a console token
+obtained with the old password are bound to it only under
+`RevokeSessionsOnPasswordReset`. A revocation the store refuses answers the
+generic `500` with the password already changed, and is logged.
+
+A store implements `OtherSessionsRevoker` (`RevokeOtherSessionsForUser`) for
+the reasons a store implements `UserSessionRevoker`; otherwise the service lists
+the sessions and revokes them one by one (`SessionAdminStore`), and `New`
+refuses the option on a store that implements neither. Deviation
+`change-password-can-end-the-other-sessions`.
+
+### `SessionRevokedEvents`
+
+Ending a session ends its refresh token at once. Whoever verifies access tokens
+without reading the sessions — a resource server, a gateway's authorizer — goes
+on accepting the ones already issued until they expire, unless it is told. With
+`SessionRevokedEvents` (`WithSessionRevokedEvents(true)`) and an event bus, the
+act that ended the session tells it: one `identity.session.revoked` per act,
+with the user id and `data` of two keys.
+
+| `data.reason` | the act |
+|---|---|
+| `password-reset` | `POST <prefix>/reset-password` under `RevokeSessionsOnPasswordReset` |
+| `password-change` | `POST <prefix>/change-password` under `RevokeOtherSessionsOnPasswordChange` |
+| `session-deleted` | `DELETE <prefix>/sessions/:handle` |
+| `admin` | `DELETE <admin>/api/sessions/:handle`, `Service.RevokeSessionByID` |
+| `step-up-budget` | the wrong code that spends a session's step-up tries |
+| `account-claimed` | an unverified account claimed through a provider link |
+| `code-replay` | an OIDC authorization code presented twice |
+| `refresh-replay` | a rotated-out refresh token presented again, on a store that ends the session for it |
+
+`data.sessionIds` is the list of the sessions, at most 100 an event (a longer
+list is several events); the event's `sessionId` repeats the id when there is
+exactly one. The acts that end an account's sessions all together list them
+after the revocation and name the ones that may still hold an accepted access
+token: those whose last one was minted less than `AccessTokenTTL`, `ClockSkew`
+and five minutes ago. They may name a session that an earlier act ended;
+subscribers should treat a repeated id as done.
+
+The announcement never fails the act, which is done by then. A store that cannot
+list its sessions, or a listing that fails, is logged and announces nothing, and
+a store that lists from an eventually consistent index may miss a session opened
+a moment before: its access token lives to its expiry, as without the option.
+
+A logout raises `identity.auth.logout`, with the session, whether it was made
+with the refresh token or with the access token alone, and an account deletion
+raises `identity.user.deleted`; neither raises this one too. A subscriber that
+keeps a list of ended sessions wants the logout as well. Off, the default, no
+act raises `identity.session.revoked`, as in the reference (deviation
+`session-revoked-events-are-an-option`).
 
 ### `TwoFactorAppName` and the TOTP parameters
 
@@ -1452,6 +1518,7 @@ type SessionStore interface {
 | `EmailVerificationStore` | `UpdateEmailVerificationToken`, `GetUserByEmailVerificationTokenHash`, `MarkEmailVerified`, `ClearEmailVerificationToken` | SendVerificationEmailToken, VerifyEmail |
 | `EmailChangeStore` | `UpdateEmailChangeToken`, `GetUserByEmailChangeTokenHash`, `ApplyEmailChange`, `ClearEmailChangeToken` | RequestEmailChange, ConfirmEmailChange |
 | `SessionAdminStore` | `ListSessionsForUser`, `RevokeSessionByID`, `DeleteExpiredSessions` | ListSessions, RevokeSessionByID, CleanupExpiredSessions |
+| `OtherSessionsRevoker` | `RevokeOtherSessionsForUser` | ChangePassword under `RevokeOtherSessionsOnPasswordChange`, in preference to listing — see [RevokeOtherSessionsOnPasswordChange](#revokeothersessionsonpasswordchange) |
 | `UserSessionRevoker` | `RevokeSessionsForUser` | ResetPassword under `RevokeSessionsOnPasswordReset`, in preference to listing — see [RevokeSessionsOnPasswordReset](#revokesessionsonpasswordreset) |
 | `UserMetadataStore` | `GetMetadata`, `UpdateMetadata`, `ClearMetadata` | GetMetadata, UpdateMetadata |
 | `RolesPermissionsStore` | `AddRoleToUser`, `RemoveRoleFromUser`, `GetRolesForUser`, `CreateRole`, `DeleteRole`, `AddPermissionToRole`, `RemovePermissionFromRole`, `GetPermissionsForRole`, `GetPermissionsForUser`, `UserHasPermission` | CreateRole, AssignRole, UserHasPermission |
@@ -1498,6 +1565,9 @@ Pass to `auth.New(...)`:
 | `WithBcryptCost(int)` | Password hashing cost, `bcrypt.MinCost`..`bcrypt.MaxCost` |
 | `WithRequire2FA(bool)` | Require 2FA for all users |
 | `WithRevokeSessionsOnPasswordReset(bool)` | A successful `POST /reset-password` also revokes the account's sessions; off by default, the reference's answer — see [RevokeSessionsOnPasswordReset](#revokesessionsonpasswordreset) |
+| `WithCheckEmailOnRegister(bool)` | `POST /register` refuses an address without the form of one, `400 INVALID_INPUT` "Email address is not valid", before anything is read; off by default (deviation `register-can-check-the-email-address`) |
+| `WithRevokeOtherSessionsOnPasswordChange(bool)` | A successful `POST /change-password` also revokes the account's other sessions and keeps the caller's; off by default, the reference's answer — see [RevokeOtherSessionsOnPasswordChange](#revokeothersessionsonpasswordchange) |
+| `WithSessionRevokedEvents(bool)` | The acts that end a session, a logout apart, raise `identity.session.revoked` on the event bus; off by default, the reference's answer — see [SessionRevokedEvents](#sessionrevokedevents) |
 | `WithTwoFactorAppName(string)` | Issuer of the TOTP provisioning URI, the reference's `twoFactor.appName`; empty keeps `Issuer` — see [TwoFactorAppName](#twofactorappname-and-the-totp-parameters) |
 | `WithEnrolmentTokenTTL(time.Duration)` | How long the enrolment token of a `2FA_SETUP_REQUIRED` answer lives under `WithEnrolOnLogin(true)`, 1 to 30 minutes; zero or unset keeps `TempTokenTTL` (5 minutes), and the step-up token keeps it always — see [forced enrolment](#mandatory-second-factor-and-forced-enrolment--require2fa) |
 | `WithSecondFactorChangeWithoutStepUp(bool)` | `true` lets a bare access token replace or disable the authenticator and set the phone number on an account that has a second factor, as the reference does; **weakens security**, off by default — see [Changing a second factor](#changing-a-second-factor-asks-for-a-recent-one) |

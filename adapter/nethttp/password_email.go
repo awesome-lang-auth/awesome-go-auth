@@ -126,6 +126,7 @@ func (a *Adapter) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		TenantID:        user.TenantID,
 		CurrentPassword: req.CurrentPassword,
 		NewPassword:     req.NewPassword,
+		SessionID:       a.auth.SessionIDOfAccessToken(auth.AccessTokenFromRequest(r)),
 	}
 	if err := a.auth.ChangePassword(r.Context(), in); err != nil {
 		auth.WriteHTTPError(w, auth.ChangePasswordHTTPError(err))

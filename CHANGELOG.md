@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Registration can refuse a malformed address
+
+#### Added
+- `Config.CheckEmailOnRegister` / `WithCheckEmailOnRegister` (off by default):
+  `POST <prefix>/register` answers `400 {"error":"Email address is not
+  valid","code":"INVALID_INPUT"}` (`ErrInvalidEmail`) for an address that is not
+  one plain mailbox at a domain name of two labels or more, before anything is
+  read or stored. Off, any non-empty address is accepted, as before. Deviation
+  `register-can-check-the-email-address`.
+
+### A password change can end the account's other sessions
+
+#### Added
+- `Config.RevokeOtherSessionsOnPasswordChange` /
+  `WithRevokeOtherSessionsOnPasswordChange` (off by default): a successful
+  `POST <prefix>/change-password` revokes every session of the account but the
+  one it was asked from, whose refresh token keeps working. The optional store
+  interface `OtherSessionsRevoker` does it in one call; otherwise the service
+  lists and revokes one by one. A revocation the store refuses answers the
+  generic `500`, the password already changed. Off, every session stays alive,
+  as before. Deviation `change-password-can-end-the-other-sessions`.
+- `ChangePasswordInput.SessionID`, the session to keep, which the adapters fill
+  from the request's access token; `Auth.SessionIDOfAccessToken`.
+
+### The acts that end a session can say so
+
+#### Added
+- `Config.SessionRevokedEvents` / `WithSessionRevokedEvents` (off by default):
+  `identity.session.revoked` (`EventSessionRevoked`) is raised by a password
+  reset under `RevokeSessionsOnPasswordReset`, a password change under
+  `RevokeOtherSessionsOnPasswordChange`, `DELETE
+  <prefix>/sessions/:handle`, `DELETE <admin>/api/sessions/:handle` and
+  `Service.RevokeSessionByID`, a spent step-up budget, the claim of an
+  unverified account, a replayed authorization code and a replayed refresh token
+  (on a store that ends the session for it). One event per act: the user id,
+  `data.reason` (the `SessionRevokedBy` values) and `data.sessionIds`, at most
+  100 an event. A verifier that does not read the sessions can then refuse the
+  access tokens of an ended one before they expire. The announcement never
+  fails the act. Off, they are silent, as before. Deviation
+  `session-revoked-events-are-an-option`.
+
+#### Fixed
+- `POST <prefix>/logout` made with an access token alone revoked the session and
+  raised nothing. It raises `identity.auth.logout`, with the user and the
+  session, as the logout made with the refresh token does and as the development
+  line does for either.
+
 ### The admin deletion can publish the account deletion's event
 
 #### Added

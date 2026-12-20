@@ -52,6 +52,10 @@ var (
 	// Service.Register.
 	ErrInvalidInput = errors.New("auth: email and password are required")
 
+	// ErrInvalidEmail is a registration whose address is not one a message can
+	// be sent to, under Config.CheckEmailOnRegister.
+	ErrInvalidEmail = errors.New("auth: the email address is not valid")
+
 	// ErrNewPasswordRequired is a password change that names no new password.
 	// It is refused before anything else is looked at, for an account with a
 	// password and for one without alike, which is the reference's order

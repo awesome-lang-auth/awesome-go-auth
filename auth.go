@@ -340,6 +340,16 @@ func WithIssueSessionOnRegister(enabled bool) Option {
 	}
 }
 
+// WithCheckEmailOnRegister sets Config.CheckEmailOnRegister: whether POST
+// <prefix>/register refuses an address that does not have the form of one, 400
+// INVALID_INPUT. Off by default: any non-empty address is accepted.
+func WithCheckEmailOnRegister(enabled bool) Option {
+	return func(b *authBuilder) error {
+		b.cfg.CheckEmailOnRegister = enabled
+		return nil
+	}
+}
+
 // WithEmailVerificationMode sets Config.EmailVerificationMode: none, lazy or
 // strict (EmailVerificationModeNone, ...Lazy, ...Strict), matched without
 // regard to case or surrounding space.
@@ -397,6 +407,38 @@ func WithSendVerificationOnRegister(enabled bool) Option {
 func WithRevokeSessionsOnPasswordReset(enabled bool) Option {
 	return func(b *authBuilder) error {
 		b.cfg.RevokeSessionsOnPasswordReset = enabled
+		return nil
+	}
+}
+
+// WithRevokeOtherSessionsOnPasswordChange sets
+// Config.RevokeOtherSessionsOnPasswordChange: whether a successful POST
+// <prefix>/change-password also ends the account's other sessions, keeping the
+// one it was asked from.
+//
+//	auth.WithRevokeOtherSessionsOnPasswordChange(true)
+//
+// Off by default, the reference's answer: a change leaves every session alive.
+// The session store must implement OtherSessionsRevoker or SessionAdminStore,
+// or New refuses the option.
+func WithRevokeOtherSessionsOnPasswordChange(enabled bool) Option {
+	return func(b *authBuilder) error {
+		b.cfg.RevokeOtherSessionsOnPasswordChange = enabled
+		return nil
+	}
+}
+
+// WithSessionRevokedEvents sets Config.SessionRevokedEvents: whether every act
+// that ends a session other than a logout raises identity.session.revoked on
+// the event bus (WithEventBus), naming the sessions it ended.
+//
+//	auth.WithEventBus(bus)
+//	auth.WithSessionRevokedEvents(true)
+//
+// Off, which is the default and the reference's answer, they end silently.
+func WithSessionRevokedEvents(enabled bool) Option {
+	return func(b *authBuilder) error {
+		b.cfg.SessionRevokedEvents = enabled
 		return nil
 	}
 }

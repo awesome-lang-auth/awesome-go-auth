@@ -100,6 +100,9 @@ var wantDeviationIDs = []string{
 	"register-route-is-always-mounted",
 	"reset-password-can-revoke-sessions",
 	"resource-server-gates-all-credential-routes",
+	"register-can-check-the-email-address",
+	"change-password-can-end-the-other-sessions",
+	"session-revoked-events-are-an-option",
 	"session-rotated-reports-one-session-id",
 	"sse-slow-consumer-is-disconnected",
 	"temp-token-is-typed-not-an-access-token",
@@ -181,6 +184,22 @@ var wantClaims = map[string][]string{
 		"AccessTokenTTL", "allcalls", "`500`", "SessionAdminStore", "no session is revoked",
 		"in flight", "invalid_grant", "AuthCode.Credential", "POST <admin>/login",
 		"admin console", "TempTokenTTL",
+	},
+	"register-can-check-the-email-address": {
+		"Config.CheckEmailOnRegister", "INVALID_INPUT", "Email address is not valid", "Off by default", "onRegister",
+		"before the store is read",
+	},
+	"change-password-can-end-the-other-sessions": {
+		"Config.RevokeOtherSessionsOnPasswordChange", "off by default", "401 SESSION_REVOKED", "OtherSessionsRevoker",
+		"SessionAdminStore", "stays signed in", "`500`", "allcalls", "no session is revoked",
+	},
+	// The knob and its default, the name, the shape and its bound, the window
+	// that decides which sessions are named, and the two acts that keep their
+	// own event instead.
+	"session-revoked-events-are-an-option": {
+		"Config.SessionRevokedEvents", "identity.session.revoked", "Off by default", "`reason`", "`sessionIds`",
+		"at most 100", "AccessTokenTTL", "never fails the act", "identity.auth.logout", "identity.user.deleted",
+		"publishes it nowhere",
 	},
 	"totp-setup-omits-qrcode":               {"otpauthUrl", "qrCode"},
 	"totp-issuer-defaults-to-config-issuer": {"otpauthUrl", "awesome-node-auth", "Config.Issuer", "TwoFactorAppName"},

@@ -318,6 +318,11 @@ type ChangePasswordInput struct {
 	TenantID        string
 	CurrentPassword string
 	NewPassword     string
+	// SessionID is the session the change is asked from, the one
+	// Config.RevokeOtherSessionsOnPasswordChange keeps; nothing else reads it.
+	// The adapters take it from the request's access token
+	// (Auth.SessionIDOfAccessToken). Empty, no session is kept.
+	SessionID string
 }
 
 type EmailVerificationInput struct {
