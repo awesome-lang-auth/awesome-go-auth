@@ -70,6 +70,13 @@ func NewService(cfg Config, users UserStore, sessions SessionStore, opts ...Serv
 			return nil, errors.New("auth: RevokeSessionsOnPasswordReset needs a session store that implements UserSessionRevoker (RevokeSessionsForUser) or SessionAdminStore (ListSessionsForUser and RevokeSessionByID), and this one implements neither")
 		}
 	}
+	if cfg.RevokeOtherSessionsOnPasswordChange {
+		_, bulk := sessions.(OtherSessionsRevoker)
+		_, admin := sessions.(SessionAdminStore)
+		if !bulk && !admin {
+			return nil, errors.New("auth: RevokeOtherSessionsOnPasswordChange needs a session store that implements OtherSessionsRevoker (RevokeOtherSessionsForUser) or SessionAdminStore (ListSessionsForUser and RevokeSessionByID), and this one implements neither")
+		}
+	}
 	svc := &Service{
 		cfg:         cfg,
 		users:       users,
@@ -688,7 +695,7 @@ func (s *Service) completeLocalLogin(ctx context.Context, user User, login *Logi
 // With the option off it reads nothing and returns nil: a reset revokes no
 // session there, so a login has nothing to fall behind.
 func (s *Service) keepPasswordSession(ctx context.Context, proven User, sessionID string) error {
-	if !s.cfg.RevokeSessionsOnPasswordReset {
+	if !s.cfg.RevokeSessionsOnPasswordReset && !s.cfg.RevokeOtherSessionsOnPasswordChange {
 		return nil
 	}
 	current, err := s.users.GetUserByID(ctx, proven.ID, proven.TenantID)
@@ -973,16 +980,41 @@ func (s *Service) revokeSessionsAfterReset(ctx context.Context, user User) error
 		}
 		return nil
 	}
+	return s.revokeListedSessions(ctx, user, "password reset", "")
+}
+
+// revokeOtherSessionsAfterChange is revokeSessionsAfterReset for
+// Config.RevokeOtherSessionsOnPasswordChange: every live session of user but
+// keep, through OtherSessionsRevoker when the store implements it and through
+// the listing otherwise, with the same opaque error and the same detachment
+// from the caller's cancellation.
+func (s *Service) revokeOtherSessionsAfterChange(ctx context.Context, user User, keep string) error {
+	ctx, cancel := withoutCancel(ctx)
+	defer cancel()
+	if bulk, ok := s.sessions.(OtherSessionsRevoker); ok {
+		if err := bulk.RevokeOtherSessionsForUser(ctx, user.ID, user.TenantID, keep); err != nil {
+			s.logf("auth: password change for user %q: the password was changed, but its other sessions could not be revoked and may still work: %v", user.ID, err)
+			return fmt.Errorf("auth: password change: revoke sessions: %v", err)
+		}
+		return nil
+	}
+	return s.revokeListedSessions(ctx, user, "password change", keep)
+}
+
+// revokeListedSessions revokes one by one the live sessions the store lists for
+// user, keep excepted. act names the caller in the log and in the error. See
+// revokeSessionsAfterReset for what is skipped and why the error is opaque.
+func (s *Service) revokeListedSessions(ctx context.Context, user User, act, keep string) error {
 	store, ok := s.sessions.(SessionAdminStore)
 	if !ok {
 		// NewService refuses the option without either interface, so this is
 		// a Service assembled some other way; fail as the store failing would.
-		return errors.New("auth: password reset: the session store cannot list sessions, so none was revoked")
+		return fmt.Errorf("auth: %s: the session store cannot list sessions, so none was revoked", act)
 	}
 	sessions, err := store.ListSessionsForUser(ctx, user.ID, user.TenantID)
 	if err != nil {
-		s.logf("auth: password reset for user %q: the password was changed, but its sessions could not be listed and none was revoked: %v", user.ID, err)
-		return fmt.Errorf("auth: password reset: list sessions: %v", err)
+		s.logf("auth: %s for user %q: the password was changed, but its sessions could not be listed and none was revoked: %v", act, user.ID, err)
+		return fmt.Errorf("auth: %s: list sessions: %v", act, err)
 	}
 	now := s.now()
 	var failed []error
@@ -991,7 +1023,7 @@ func (s *Service) revokeSessionsAfterReset(ctx context.Context, user User) error
 		// on it would let a store that lists sessions without their expiry
 		// answer every reset with all of them alive.
 		expired := !session.ExpiresAt.IsZero() && now.After(session.ExpiresAt.Add(s.cfg.ClockSkew))
-		if session.RevokedAt != nil || expired {
+		if session.RevokedAt != nil || expired || (keep != "" && session.ID == keep) {
 			continue
 		}
 		if err := store.RevokeSessionByID(ctx, session.ID); err != nil && !errors.Is(err, ErrSessionNotFound) {
@@ -1000,8 +1032,8 @@ func (s *Service) revokeSessionsAfterReset(ctx context.Context, user User) error
 	}
 	if len(failed) > 0 {
 		joined := errors.Join(failed...)
-		s.logf("auth: password reset for user %q: the password was changed, but %d session(s) could not be revoked and still work: %v", user.ID, len(failed), joined)
-		return fmt.Errorf("auth: password reset: revoke sessions: %v", joined)
+		s.logf("auth: %s for user %q: the password was changed, but %d session(s) could not be revoked and still work: %v", act, user.ID, len(failed), joined)
+		return fmt.Errorf("auth: %s: revoke sessions: %v", act, joined)
 	}
 	return nil
 }
@@ -1057,6 +1089,10 @@ func (s *Service) revokeSessionsAfterReset(ctx context.Context, user User) error
 // address, whose holder can ask for a new one after the change anyway.
 // Closing it would take a token write conditional on the password being
 // unchanged, which UserPasswordStore does not offer.
+//
+// Under Config.RevokeOtherSessionsOnPasswordChange the account's sessions other
+// than in.SessionID end once the password is written; off, the default, every
+// session stays alive.
 func (s *Service) ChangePassword(ctx context.Context, in ChangePasswordInput) error {
 	user, err := s.users.GetUserByID(ctx, in.UserID, in.TenantID)
 	if err != nil {
@@ -1096,7 +1132,29 @@ func (s *Service) ChangePassword(ctx context.Context, in ChangePasswordInput) er
 	s.publish(ctx, func() Event {
 		return Event{Name: EventUserPasswordChanged, UserID: user.ID}
 	})
-	return nil
+	if !s.cfg.RevokeOtherSessionsOnPasswordChange {
+		return nil
+	}
+	// After the event: the password has changed whatever comes of this.
+	err = s.revokeOtherSessionsAfterChange(ctx, user, strings.TrimSpace(in.SessionID))
+	s.announceRevokedSessionsOf(ctx, user, SessionRevokedByPasswordChange)
+	return err
+}
+
+// SessionIDOfAccessToken returns the session an access token belongs to, its
+// sid claim, and "" for a token that does not verify or names none. It reads no
+// store: whether the session is still alive is VerifyAccess's question.
+func (s *Service) SessionIDOfAccessToken(accessToken string) string {
+	claims, _, err := s.accessTokenPayload(accessToken)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(claims.Sid)
+}
+
+// SessionIDOfAccessToken is Service.SessionIDOfAccessToken.
+func (a *Auth) SessionIDOfAccessToken(accessToken string) string {
+	return a.service.SessionIDOfAccessToken(accessToken)
 }
 
 // clearResetTokenAfterChange clears the reset token of an account whose

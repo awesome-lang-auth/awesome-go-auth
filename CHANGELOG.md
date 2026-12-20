@@ -7,12 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### A password change can end the account's other sessions
+
+#### Added
+- `Config.RevokeOtherSessionsOnPasswordChange` /
+  `WithRevokeOtherSessionsOnPasswordChange` (off by default): a successful
+  `POST <prefix>/change-password` revokes every session of the account but the
+  one it was asked from, whose refresh token keeps working. The optional store
+  interface `OtherSessionsRevoker` does it in one call; otherwise the service
+  lists and revokes one by one. A revocation the store refuses answers the
+  generic `500`, the password already changed. Off, every session stays alive,
+  as before. Deviation `change-password-can-end-the-other-sessions`.
+- `ChangePasswordInput.SessionID`, the session to keep, which the adapters fill
+  from the request's access token; `Auth.SessionIDOfAccessToken`.
+
 ### The acts that end a session can say so
 
 #### Added
 - `Config.SessionRevokedEvents` / `WithSessionRevokedEvents` (off by default):
   `identity.session.revoked` (`EventSessionRevoked`) is raised by a password
-  reset under `RevokeSessionsOnPasswordReset`, `DELETE
+  reset under `RevokeSessionsOnPasswordReset`, a password change under
+  `RevokeOtherSessionsOnPasswordChange`, `DELETE
   <prefix>/sessions/:handle`, `DELETE <admin>/api/sessions/:handle` and
   `Service.RevokeSessionByID`, a spent step-up budget, the claim of an
   unverified account, a replayed authorization code and a replayed refresh token

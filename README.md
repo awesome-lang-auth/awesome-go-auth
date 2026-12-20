@@ -594,6 +594,33 @@ revision the whole contract was extracted from.
 - **Matching the reference exactly**: Leave the option off, the default: a reset
   revokes no session.
 
+### `change-password` can also end the account's other sessions, when the instance opts in — `Config.RevokeOtherSessionsOnPasswordChange`, off by default
+
+`change-password-can-end-the-other-sessions`
+
+- **Surface**: `POST <prefix>/change-password`.
+- **This port**: By default answers what the reference answers: the new password
+  is stored, `200 {"success": true}`, and every session the account holds stays
+  alive. With `Config.RevokeOtherSessionsOnPasswordChange`
+  (`WithRevokeOtherSessionsOnPasswordChange(true)`) the account's sessions other
+  than the one the request's access token belongs to are revoked once the
+  password is stored, through `OtherSessionsRevoker` or, without it,
+  `SessionAdminStore`: their refresh tokens answer `401 SESSION_REVOKED` from
+  then on, and the caller stays signed in. A password login in flight with the
+  old password is refused. A request whose token names no session keeps none. An
+  access token already issued to an ended session lives to its expiry unless
+  `SessionCheckOn` is `allcalls`. A revocation the store refuses answers the
+  generic `500`, the password already changed, and `NewService` refuses the
+  option on a store that implements neither interface.
+- **The reference**: Sets the password and nothing else: no session is revoked,
+  so whoever is signed in with the old password stays signed in
+  (`auth.router.ts:904-932`).
+- **Why**: Changing a password is what a person does when they think somebody
+  else has it, and it left that somebody signed in for as long as they kept
+  refreshing. The default stays the reference's answer.
+- **Matching the reference exactly**: Leave the option off, the default: a
+  change revokes no session.
+
 ### The acts that end a session can say so — `Config.SessionRevokedEvents`, off by default
 
 `session-revoked-events-are-an-option`
@@ -605,7 +632,8 @@ revision the whole contract was extracted from.
   `POST <prefix>/refresh`, the OIDC token endpoint.
 - **This port**: With the option, an act that ends sessions publishes
   `identity.session.revoked` on `Config.Events`: the reset under
-  `Config.RevokeSessionsOnPasswordReset`, an account closing one of its
+  `Config.RevokeSessionsOnPasswordReset`, the change under
+  `Config.RevokeOtherSessionsOnPasswordChange`, an account closing one of its
   sessions, the admin's revocation, a spent step-up budget, an unverified
   account claimed through a provider link, an authorization code presented
   twice, and a rotated-out refresh token presented again on a store that ends

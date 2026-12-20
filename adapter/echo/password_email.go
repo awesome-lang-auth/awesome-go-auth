@@ -96,6 +96,7 @@ func (ad *Adapter) changePassword(c echo.Context) error {
 		TenantID:        user.TenantID,
 		CurrentPassword: req.CurrentPassword,
 		NewPassword:     req.NewPassword,
+		SessionID:       ad.auth.SessionIDOfAccessToken(auth.AccessTokenFromRequest(c.Request())),
 	}
 	if err := ad.auth.ChangePassword(c.Request().Context(), in); err != nil {
 		auth.WriteHTTPError(c.Response(), auth.ChangePasswordHTTPError(err))

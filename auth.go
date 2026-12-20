@@ -401,6 +401,23 @@ func WithRevokeSessionsOnPasswordReset(enabled bool) Option {
 	}
 }
 
+// WithRevokeOtherSessionsOnPasswordChange sets
+// Config.RevokeOtherSessionsOnPasswordChange: whether a successful POST
+// <prefix>/change-password also ends the account's other sessions, keeping the
+// one it was asked from.
+//
+//	auth.WithRevokeOtherSessionsOnPasswordChange(true)
+//
+// Off by default, the reference's answer: a change leaves every session alive.
+// The session store must implement OtherSessionsRevoker or SessionAdminStore,
+// or New refuses the option.
+func WithRevokeOtherSessionsOnPasswordChange(enabled bool) Option {
+	return func(b *authBuilder) error {
+		b.cfg.RevokeOtherSessionsOnPasswordChange = enabled
+		return nil
+	}
+}
+
 // WithSessionRevokedEvents sets Config.SessionRevokedEvents: whether every act
 // that ends a session other than a logout raises identity.session.revoked on
 // the event bus (WithEventBus), naming the sessions it ended.

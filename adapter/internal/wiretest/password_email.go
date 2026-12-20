@@ -303,6 +303,27 @@ func testResetPassword(t *testing.T, mount Mounter) {
 		AssertStatus(t, fresh, http.StatusOK)
 	})
 
+	// Config.RevokeOtherSessionsOnPasswordChange: every adapter has to hand the
+	// service the session the request came from, or the caller is signed out
+	// with the others.
+	t.Run("with RevokeOtherSessionsOnPasswordChange only the caller stays signed in", func(t *testing.T) {
+		env := NewEnv(t, mount, auth.DefaultHTTPConfig(),
+			auth.WithRevokeOtherSessionsOnPasswordChange(true),
+			auth.WithSessionCheckOn(auth.SessionCheckOnAllCalls))
+		_, other := env.Seed("changerevoke@example.com")
+		_, mine, err := env.Auth.Login(context.Background(), auth.LoginInput{Email: "changerevoke@example.com", Password: "password1", TenantID: "t1"})
+		if err != nil {
+			t.Fatalf("login: %v", err)
+		}
+		assertSuccessBody(t, env.Do(bearer(env.Request(http.MethodPost, "/change-password", map[string]string{
+			"currentPassword": "password1", "newPassword": "newpassword1",
+		}), mine)))
+		AssertStatus(t, env.Do(bearer(httptest.NewRequest(http.MethodGet, env.Config.Prefix()+"/me", nil), mine)), http.StatusOK)
+		AssertStatus(t, env.Do(env.Request(http.MethodPost, "/refresh", map[string]string{"refreshToken": mine.RefreshToken})), http.StatusOK)
+		refresh := env.Do(env.Request(http.MethodPost, "/refresh", map[string]string{"refreshToken": other.RefreshToken}))
+		AssertError(t, refresh, http.StatusUnauthorized, "Session has been revoked", auth.CodeSessionRevoked)
+	})
+
 	// Port-only: the reference applies no password policy on this route at all, so
 	// a two-character password there is hashed and stored. Pinned as a divergence
 	// rather than left to be discovered — the status, message and code are the

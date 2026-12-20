@@ -100,6 +100,7 @@ var wantDeviationIDs = []string{
 	"register-route-is-always-mounted",
 	"reset-password-can-revoke-sessions",
 	"resource-server-gates-all-credential-routes",
+	"change-password-can-end-the-other-sessions",
 	"session-revoked-events-are-an-option",
 	"session-rotated-reports-one-session-id",
 	"sse-slow-consumer-is-disconnected",
@@ -182,6 +183,10 @@ var wantClaims = map[string][]string{
 		"AccessTokenTTL", "allcalls", "`500`", "SessionAdminStore", "no session is revoked",
 		"in flight", "invalid_grant", "AuthCode.Credential", "POST <admin>/login",
 		"admin console", "TempTokenTTL",
+	},
+	"change-password-can-end-the-other-sessions": {
+		"Config.RevokeOtherSessionsOnPasswordChange", "off by default", "401 SESSION_REVOKED", "OtherSessionsRevoker",
+		"SessionAdminStore", "stays signed in", "`500`", "allcalls", "no session is revoked",
 	},
 	// The knob and its default, the name, the shape and its bound, the window
 	// that decides which sessions are named, and the two acts that keep their

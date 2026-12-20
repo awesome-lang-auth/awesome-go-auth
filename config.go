@@ -294,10 +294,31 @@ type Config struct {
 	// reset-password-can-revoke-sessions). WithRevokeSessionsOnPasswordReset
 	// sets it.
 	RevokeSessionsOnPasswordReset bool
+	// RevokeOtherSessionsOnPasswordChange makes a successful POST
+	// <prefix>/change-password (Service.ChangePassword) also end the account's
+	// sessions other than the one it was asked from
+	// (ChangePasswordInput.SessionID), so that a person who changes a password
+	// they think somebody else has puts that somebody out, and stays signed in
+	// themselves. A password login in flight across the change is refused as
+	// RevokeSessionsOnPasswordReset describes. The access tokens already issued
+	// to the ended sessions follow the same rule as a reset's: they live to
+	// their expiry unless SessionCheckOn is "allcalls" or a verifier acts on
+	// SessionRevokedEvents.
+	//
+	// A revocation the store refuses fails the change with the generic 500, the
+	// new password already stored. The session store must implement
+	// OtherSessionsRevoker, or SessionAdminStore to list and revoke one by one;
+	// NewService refuses the option otherwise.
+	//
+	// False, the zero value, is the reference's answer: a change leaves every
+	// session alive (change-password-can-end-the-other-sessions).
+	// WithRevokeOtherSessionsOnPasswordChange sets it.
+	RevokeOtherSessionsOnPasswordChange bool
 	// SessionRevokedEvents makes every act that ends a session other than a
 	// logout raise identity.session.revoked (EventSessionRevoked) on Events:
 	// the reset that revokes an account's sessions
-	// (RevokeSessionsOnPasswordReset), DELETE <prefix>/sessions/:handle, the
+	// (RevokeSessionsOnPasswordReset), the change that revokes the others
+	// (RevokeOtherSessionsOnPasswordChange), DELETE <prefix>/sessions/:handle, the
 	// admin's DELETE <admin>/api/sessions/:handle and Service.RevokeSessionByID
 	// under it, a session that spent its step-up tries, the sessions of an
 	// unverified account claimed through a provider link, an authorization
