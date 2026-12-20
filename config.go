@@ -166,6 +166,15 @@ type Config struct {
 	// answers the plain 201 and the account logs in through the login's own
 	// gates.
 	IssueSessionOnRegister bool
+	// CheckEmailOnRegister makes POST <prefix>/register — and Service.Register —
+	// refuse an address that is not the form of one (ErrInvalidEmail, 400
+	// INVALID_INPUT "Email address is not valid"), before anything is read or
+	// stored. Without it a mistyped address becomes an account nobody can
+	// verify or recover. It checks the form alone: no lookup of the domain.
+	//
+	// False, the zero value, accepts any non-empty address, as before and as the
+	// reference's hook-less route does. WithCheckEmailOnRegister sets it.
+	CheckEmailOnRegister bool
 	// SendVerificationOnRegister decides whether POST <prefix>/register — and
 	// Service.Register — also mails the new account its verification link: when
 	// true and the account was created unverified (EmailVerificationMode lazy or

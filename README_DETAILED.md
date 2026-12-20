@@ -420,6 +420,7 @@ type Config struct {
     EmailVerificationMode string                        // none|lazy|strict (default: none)
     EmailChangeTTL        time.Duration                 // default: 1h
     IssueSessionOnRegister bool                         // default: false, the reference's answer — see IssueSessionOnRegister
+    CheckEmailOnRegister  bool                          // default: false, any non-empty address; true refuses a malformed one, 400 INVALID_INPUT
     RevokeSessionsOnPasswordReset bool                  // default: false, the reference's answer — see RevokeSessionsOnPasswordReset
     RevokeOtherSessionsOnPasswordChange bool            // default: false, the reference's answer — see RevokeOtherSessionsOnPasswordChange
     SessionRevokedEvents  bool                          // default: false, the reference's answer — see SessionRevokedEvents
@@ -1564,6 +1565,7 @@ Pass to `auth.New(...)`:
 | `WithBcryptCost(int)` | Password hashing cost, `bcrypt.MinCost`..`bcrypt.MaxCost` |
 | `WithRequire2FA(bool)` | Require 2FA for all users |
 | `WithRevokeSessionsOnPasswordReset(bool)` | A successful `POST /reset-password` also revokes the account's sessions; off by default, the reference's answer — see [RevokeSessionsOnPasswordReset](#revokesessionsonpasswordreset) |
+| `WithCheckEmailOnRegister(bool)` | `POST /register` refuses an address without the form of one, `400 INVALID_INPUT` "Email address is not valid", before anything is read; off by default (deviation `register-can-check-the-email-address`) |
 | `WithRevokeOtherSessionsOnPasswordChange(bool)` | A successful `POST /change-password` also revokes the account's other sessions and keeps the caller's; off by default, the reference's answer — see [RevokeOtherSessionsOnPasswordChange](#revokeothersessionsonpasswordchange) |
 | `WithSessionRevokedEvents(bool)` | The acts that end a session, a logout apart, raise `identity.session.revoked` on the event bus; off by default, the reference's answer — see [SessionRevokedEvents](#sessionrevokedevents) |
 | `WithTwoFactorAppName(string)` | Issuer of the TOTP provisioning URI, the reference's `twoFactor.appName`; empty keeps `Issuer` — see [TwoFactorAppName](#twofactorappname-and-the-totp-parameters) |

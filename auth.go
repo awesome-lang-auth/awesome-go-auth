@@ -340,6 +340,16 @@ func WithIssueSessionOnRegister(enabled bool) Option {
 	}
 }
 
+// WithCheckEmailOnRegister sets Config.CheckEmailOnRegister: whether POST
+// <prefix>/register refuses an address that does not have the form of one, 400
+// INVALID_INPUT. Off by default: any non-empty address is accepted.
+func WithCheckEmailOnRegister(enabled bool) Option {
+	return func(b *authBuilder) error {
+		b.cfg.CheckEmailOnRegister = enabled
+		return nil
+	}
+}
+
 // WithEmailVerificationMode sets Config.EmailVerificationMode: none, lazy or
 // strict (EmailVerificationModeNone, ...Lazy, ...Strict), matched without
 // regard to case or surrounding space.

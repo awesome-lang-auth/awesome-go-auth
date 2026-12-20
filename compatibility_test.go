@@ -100,6 +100,7 @@ var wantDeviationIDs = []string{
 	"register-route-is-always-mounted",
 	"reset-password-can-revoke-sessions",
 	"resource-server-gates-all-credential-routes",
+	"register-can-check-the-email-address",
 	"change-password-can-end-the-other-sessions",
 	"session-revoked-events-are-an-option",
 	"session-rotated-reports-one-session-id",
@@ -183,6 +184,10 @@ var wantClaims = map[string][]string{
 		"AccessTokenTTL", "allcalls", "`500`", "SessionAdminStore", "no session is revoked",
 		"in flight", "invalid_grant", "AuthCode.Credential", "POST <admin>/login",
 		"admin console", "TempTokenTTL",
+	},
+	"register-can-check-the-email-address": {
+		"Config.CheckEmailOnRegister", "INVALID_INPUT", "Email address is not valid", "Off by default", "onRegister",
+		"before the store is read",
 	},
 	"change-password-can-end-the-other-sessions": {
 		"Config.RevokeOtherSessionsOnPasswordChange", "off by default", "401 SESSION_REVOKED", "OtherSessionsRevoker",

@@ -151,6 +151,12 @@ var (
 	// names neither field is not a weak password, and answering WEAK_PASSWORD
 	// there tells the user to pick a better one when they typed none at all.
 	HTTPErrInvalidInput = HTTPError{Status: http.StatusBadRequest, Message: "Email and password are required", Code: CodeInvalidInput}
+	// HTTPErrInvalidEmail is POST <prefix>/register's refusal of a malformed
+	// address under Config.CheckEmailOnRegister. Same status and code as
+	// HTTPErrInvalidInput — the body is what is wrong — and its own message. It
+	// is answered before the store is read, so it says nothing about which
+	// addresses have an account.
+	HTTPErrInvalidEmail = HTTPError{Status: http.StatusBadRequest, Message: "Email address is not valid", Code: CodeInvalidInput}
 	// HTTPErrLoginCredentialsRequired is POST /login's answer to a body with
 	// no email or no password, an absent body included. Same message as
 	// HTTPErrInvalidInput and deliberately no code: the reference's /login
@@ -200,6 +206,8 @@ func HTTPErrorFor(err error) HTTPError {
 		return HTTPErrUserExists
 	case errors.Is(err, ErrInvalidInput):
 		return HTTPErrInvalidInput
+	case errors.Is(err, ErrInvalidEmail):
+		return HTTPErrInvalidEmail
 	case errors.Is(err, ErrWeakPassword):
 		return HTTPErrWeakPassword
 	case errors.Is(err, ErrFeatureNotSupported):

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Registration can refuse a malformed address
+
+#### Added
+- `Config.CheckEmailOnRegister` / `WithCheckEmailOnRegister` (off by default):
+  `POST <prefix>/register` answers `400 {"error":"Email address is not
+  valid","code":"INVALID_INPUT"}` (`ErrInvalidEmail`) for an address that is not
+  one plain mailbox at a domain name of two labels or more, before anything is
+  read or stored. Off, any non-empty address is accepted, as before. Deviation
+  `register-can-check-the-email-address`.
+
 ### A password change can end the account's other sessions
 
 #### Added

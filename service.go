@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -117,6 +118,40 @@ func normalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
+// registrableEmail reports whether email, already normalised, has the form of
+// an address a message can be sent to over the internet: a plain mailbox
+// (plainMailbox) of at most 254 bytes, 64 of them before the @, at a domain
+// name of two labels or more, each of 1 to 63 bytes with no hyphen at either
+// end and, in ASCII, only letters, digits and hyphens. A domain written in
+// another script is accepted as it is. It is a check of form: whether the
+// domain exists and the mailbox is the person's is what the verification mail
+// is for, so a reserved name such as example.invalid passes.
+func registrableEmail(email string) bool {
+	if len(email) > 254 || !plainMailbox(email) {
+		return false
+	}
+	at := strings.LastIndexByte(email, '@')
+	if at > 64 {
+		return false
+	}
+	labels := strings.Split(email[at+1:], ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			ascii := r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-'
+			if !ascii && r < utf8.RuneSelf {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Register creates a user and, when Config.IssueSessionOnRegister allows it,
 // opens a session for them.
 //
@@ -150,6 +185,9 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (User, AuthTok
 	in.Email = normalizeEmail(in.Email)
 	if in.Email == "" || in.Password == "" {
 		return User{}, zeroTokens, ErrInvalidInput
+	}
+	if s.cfg.CheckEmailOnRegister && !registrableEmail(in.Email) {
+		return User{}, zeroTokens, ErrInvalidEmail
 	}
 	if len(in.Password) < s.cfg.MinPasswordLen {
 		return User{}, zeroTokens, ErrWeakPassword

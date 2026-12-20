@@ -594,6 +594,24 @@ revision the whole contract was extracted from.
 - **Matching the reference exactly**: Leave the option off, the default: a reset
   revokes no session.
 
+### `register` can refuse a malformed address — `Config.CheckEmailOnRegister`, off by default
+
+`register-can-check-the-email-address`
+
+- **Surface**: `POST <prefix>/register`.
+- **This port**: With `Config.CheckEmailOnRegister`
+  (`WithCheckEmailOnRegister(true)`) an address that is not one plain mailbox at
+  a domain name of two labels or more answers
+  `400 {"error":"Email address is not valid","code":"INVALID_INPUT"}`, before
+  the store is read and before the password is judged, so the answer says
+  nothing about which addresses have an account. It is a check of form: the
+  domain is not looked up. Off by default: any non-empty address is accepted.
+- **The reference**: Hands the body to the host's `onRegister` as it came;
+  whatever is checked is checked there (`auth.router.ts:712-715`).
+- **Why**: Registration is the library's here, so a host has no hook of its own
+  to check the address in. A mistyped one becomes an account that nobody can
+  verify, recover or sign in to twice.
+
 ### `change-password` can also end the account's other sessions, when the instance opts in — `Config.RevokeOtherSessionsOnPasswordChange`, off by default
 
 `change-password-can-end-the-other-sessions`

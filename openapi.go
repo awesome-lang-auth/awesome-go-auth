@@ -943,7 +943,7 @@ func openAPIPaths(prefix string) map[string]any {
 				"parameters":  tokenDelivery,
 				"requestBody": body(schema("RegisterInput")),
 				"responses": respond(http.StatusCreated, "Registered", schema("RegisterResult"),
-					HTTPErrInvalidBody, HTTPErrInvalidInput, HTTPErrWeakPassword, HTTPErrUserExists),
+					HTTPErrInvalidBody, HTTPErrInvalidInput, HTTPErrInvalidEmail, HTTPErrWeakPassword, HTTPErrUserExists),
 			},
 		},
 		prefix + "/login": map[string]any{
