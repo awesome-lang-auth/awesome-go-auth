@@ -283,6 +283,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (AuthTokens,
 	tokHash := hashToken(refreshToken)
 	session, err := s.sessions.GetSessionByRefreshTokenHash(ctx, tokHash)
 	if err != nil {
+		s.announceReplayedRefresh(ctx, claims, err)
 		return AuthTokens{}, ErrSessionNotFound
 	}
 	if session.RevokedAt != nil {
@@ -315,6 +316,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (AuthTokens,
 	session.RefreshTokenHash = hashToken(newRefresh)
 	session.ExpiresAt = refreshExp
 	if err := s.sessions.UpdateSession(ctx, session); err != nil {
+		s.announceReplayedRefresh(ctx, claims, err)
 		return AuthTokens{}, err
 	}
 	// node-auth auth.router.ts:733, the only session.* name either tree raises.
@@ -908,11 +910,15 @@ func (s *Service) ResetPassword(ctx context.Context, in ResetPasswordInput) erro
 	// password and gives the session up (keepPasswordSession). The revocation
 	// itself ends only the sessions whose creation had returned when it began.
 	if s.cfg.RevokeSessionsOnPasswordReset {
-		if err := s.revokeSessionsAfterReset(ctx, user); err != nil {
+		err := s.revokeSessionsAfterReset(ctx, user)
+		// Also after a failure, which may have ended some of them: only the
+		// sessions the store reports revoked are named.
+		s.announceRevokedSessionsOf(ctx, user, SessionRevokedByPasswordReset)
+		if err != nil {
 			return err
 		}
 	}
-	// Nothing is published here, deliberately. POST /reset-password changes a
+	// Nothing is published here about the password, deliberately. POST /reset-password changes a
 	// password exactly as POST /change-password does and raises no event in
 	// either tree, where the authenticated route raises
 	// identity.user.password.changed (node-auth auth.router.ts:1030 against the
@@ -1712,12 +1718,20 @@ func (s *Service) ListSessions(ctx context.Context, userID, tenantID string) ([]
 	return store.ListSessionsForUser(ctx, userID, tenantID)
 }
 
+// RevokeSessionByID revokes one session of any account, through
+// SessionAdminStore. Under Config.SessionRevokedEvents it announces it
+// (identity.session.revoked, SessionRevokedByID) when the store can say whose
+// session it was.
 func (s *Service) RevokeSessionByID(ctx context.Context, sessionID string) error {
 	store, ok := s.sessions.(SessionAdminStore)
 	if !ok {
 		return ErrFeatureNotSupported
 	}
-	return store.RevokeSessionByID(ctx, sessionID)
+	if err := store.RevokeSessionByID(ctx, sessionID); err != nil {
+		return err
+	}
+	s.announceSessionRevokedByID(ctx, sessionID)
+	return nil
 }
 
 func (s *Service) CleanupExpiredSessions(ctx context.Context) (int, error) {

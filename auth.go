@@ -401,6 +401,21 @@ func WithRevokeSessionsOnPasswordReset(enabled bool) Option {
 	}
 }
 
+// WithSessionRevokedEvents sets Config.SessionRevokedEvents: whether every act
+// that ends a session other than a logout raises identity.session.revoked on
+// the event bus (WithEventBus), naming the sessions it ended.
+//
+//	auth.WithEventBus(bus)
+//	auth.WithSessionRevokedEvents(true)
+//
+// Off, which is the default and the reference's answer, they end silently.
+func WithSessionRevokedEvents(enabled bool) Option {
+	return func(b *authBuilder) error {
+		b.cfg.SessionRevokedEvents = enabled
+		return nil
+	}
+}
+
 // WithTwoFactorAppName sets Config.TwoFactorAppName: the issuer an
 // authenticator app shows for a TOTP enrolment made through POST
 // <prefix>/2fa/setup. It is the reference's `twoFactor.appName`.

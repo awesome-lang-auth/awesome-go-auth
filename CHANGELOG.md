@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### The acts that end a session can say so
+
+#### Added
+- `Config.SessionRevokedEvents` / `WithSessionRevokedEvents` (off by default):
+  `identity.session.revoked` (`EventSessionRevoked`) is raised by a password
+  reset under `RevokeSessionsOnPasswordReset`, `DELETE
+  <prefix>/sessions/:handle`, `DELETE <admin>/api/sessions/:handle` and
+  `Service.RevokeSessionByID`, a spent step-up budget, the claim of an
+  unverified account, a replayed authorization code and a replayed refresh token
+  (on a store that ends the session for it). One event per act: the user id,
+  `data.reason` (the `SessionRevokedBy` values) and `data.sessionIds`, at most
+  100 an event. A verifier that does not read the sessions can then refuse the
+  access tokens of an ended one before they expire. The announcement never
+  fails the act. Off, they are silent, as before. Deviation
+  `session-revoked-events-are-an-option`.
+
+#### Fixed
+- `POST <prefix>/logout` made with an access token alone revoked the session and
+  raised nothing. It raises `identity.auth.logout`, with the user and the
+  session, as the logout made with the refresh token does and as the development
+  line does for either.
+
 ### The admin deletion can publish the account deletion's event
 
 #### Added

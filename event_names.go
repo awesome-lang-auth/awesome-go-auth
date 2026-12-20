@@ -98,7 +98,8 @@ const (
 	// EventSessionCreated, EventSessionRevoked and EventSessionExpired are
 	// declared and never raised, in either tree. Every place a session is
 	// created the dev line raises a login or oauth success instead, with the
-	// session id on the payload.
+	// session id on the payload. This port raises the second when the instance
+	// opts in, Config.SessionRevokedEvents (session_revoked_events.go).
 	EventSessionCreated = "identity.session.created"
 	EventSessionRevoked = "identity.session.revoked"
 	EventSessionExpired = "identity.session.expired"

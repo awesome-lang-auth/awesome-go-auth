@@ -331,7 +331,8 @@ func (s *Service) SendStepUpSMS(ctx context.Context, accessToken string) error {
 // spent, as /sms/verify spends its own.
 //
 // It raises no event. A step-up is not a login, and neither tree has a
-// publication point for it.
+// publication point for it. The one exception is a session the last wrong code
+// ends, which Config.SessionRevokedEvents announces as any other ended session.
 func (s *Service) StepUp(ctx context.Context, accessToken, method, code string) (AuthTokens, error) {
 	method = normalizeStepUpMethod(method)
 	code = strings.TrimSpace(code)
@@ -365,6 +366,7 @@ func (s *Service) StepUp(ctx context.Context, accessToken, method, code string) 
 		return AuthTokens{}, fmt.Errorf("auth: step-up: count attempt: %w", err)
 	case attempt.RevokedAt != nil:
 		s.logf("auth: step-up: session %q of user %q revoked: attempt %d is past the budget of %d", t.session.ID, t.user.ID, attempt.StepUpAttempts, StepUpFailureLimit)
+		s.publishSessionsRevoked(ctx, t.user.ID, SessionRevokedByStepUpBudget, t.session.ID)
 		return AuthTokens{}, ErrSessionRevoked
 	}
 	amr, wrong, err := s.checkStepUpCode(ctx, t, method, code, now)
@@ -383,6 +385,7 @@ func (s *Service) StepUp(ctx context.Context, accessToken, method, code string) 
 			return AuthTokens{}, fmt.Errorf("auth: step-up: revoke after the last attempt: %w", err)
 		}
 		s.logf("auth: step-up: session %q of user %q revoked after %d wrong codes", t.session.ID, t.user.ID, StepUpFailureLimit)
+		s.publishSessionsRevoked(ctx, t.user.ID, SessionRevokedByStepUpBudget, t.session.ID)
 		return AuthTokens{}, ErrSessionRevoked
 	}
 	updated, err := t.recorder.RecordSecondFactor(ctx, t.session.ID, withMethod(t.session.AuthMethods, amr), now)

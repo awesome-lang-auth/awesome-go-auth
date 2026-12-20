@@ -419,7 +419,9 @@ func (idp *IDP) undoReplayedCode(ctx context.Context, codeHash string) {
 	}
 	if err := idp.authSvc.revokeSession(ctx, redemption.SessionID, redemption.UserID, redemption.TenantID); err != nil {
 		idp.logf("auth: idp: revoke session %s after a code replay: %v", redemption.SessionID, err)
+		return
 	}
+	idp.authSvc.publishSessionsRevoked(ctx, redemption.UserID, SessionRevokedByCodeReplay, redemption.SessionID)
 }
 
 // refreshTokenGrant redeems a refresh token (RFC 6749 §6), rotating it.

@@ -294,7 +294,32 @@ type Config struct {
 	// reset-password-can-revoke-sessions). WithRevokeSessionsOnPasswordReset
 	// sets it.
 	RevokeSessionsOnPasswordReset bool
-	Require2FA                    bool
+	// SessionRevokedEvents makes every act that ends a session other than a
+	// logout raise identity.session.revoked (EventSessionRevoked) on Events:
+	// the reset that revokes an account's sessions
+	// (RevokeSessionsOnPasswordReset), DELETE <prefix>/sessions/:handle, the
+	// admin's DELETE <admin>/api/sessions/:handle and Service.RevokeSessionByID
+	// under it, a session that spent its step-up tries, the sessions of an
+	// unverified account claimed through a provider link, an authorization
+	// code presented twice, and a refresh token presented after it was rotated
+	// out, on a store that ends the session for it. Data names the act
+	// ("reason", a SessionRevokedBy value) and the sessions ("sessionIds");
+	// see session_revoked_events.go for the shape and its bounds.
+	//
+	// It is for a deployment whose access tokens are verified by somebody who
+	// does not read the sessions — a resource server, a gateway's authorizer —
+	// and who can keep a list of the ended ones: without the event their
+	// access tokens are accepted there until they expire.
+	//
+	// A logout keeps its own event, identity.auth.logout, which carries the
+	// session, and an account deletion its own, identity.user.deleted: neither
+	// raises a second one. Announcing never fails the act.
+	//
+	// False, the zero value, is the reference's answer: the name is declared
+	// and nothing raises it. WithSessionRevokedEvents sets it. See the
+	// session-revoked-events-are-an-option deviation.
+	SessionRevokedEvents bool
+	Require2FA           bool
 	// EnrolOnLogin lets an account that must present a second factor and has
 	// none enrol one at login, and opens its session when it does: the
 	// tempToken of the 403 2FA_SETUP_REQUIRED answer POST <prefix>/login gives

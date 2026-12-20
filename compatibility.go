@@ -520,6 +520,33 @@ func CompatibilityNotes() APICompatibilityNotes {
 				},
 			},
 			{
+				ID:    "session-revoked-events-are-an-option",
+				Title: "The acts that end a session can say so — `Config.SessionRevokedEvents`, off by default",
+				Surface: "`Config.SessionRevokedEvents`; `EventSessionRevoked` (`identity.session.revoked`); " +
+					"`POST <prefix>/reset-password`, `DELETE <prefix>/sessions/:handle`, " +
+					"`DELETE <admin>/api/sessions/:handle`, `POST <prefix>/2fa/step-up`, " +
+					"`POST <prefix>/link-verify`, `POST <prefix>/refresh`, the OIDC token endpoint",
+				Behaviour: "With the option, an act that ends sessions publishes `identity.session.revoked` on " +
+					"`Config.Events`: the reset under `Config.RevokeSessionsOnPasswordReset`, an account closing one " +
+					"of its sessions, the admin's revocation, a spent step-up budget, an unverified account claimed " +
+					"through a provider link, an authorization code presented twice, and a rotated-out refresh token " +
+					"presented again on a store that ends the session for it. It is one event per act: the user id " +
+					"and `data` with `reason` and `sessionIds`, at most 100 ids an event, with `sessionId` filled " +
+					"when there is exactly one. An act that ends every session names those that may still hold an " +
+					"accepted access token (`AccessTokenTTL` and a margin since the last one was minted), read from " +
+					"`SessionAdminStore` after the revocation. The announcement never fails the act: a listing that " +
+					"fails is logged. A logout keeps `identity.auth.logout`, which names its session, and an account " +
+					"deletion `identity.user.deleted`; neither publishes a second event. Off by default: nothing " +
+					"raises the name.",
+				Reference: "Declares `identity.session.revoked` and publishes it nowhere: every place a session is " +
+					"ended other than a logout is silent, in the published tree and in the development line.",
+				Citations: []string{"auth.router.ts:801-825", "auth.router.ts:754-770"},
+				Why: "Under `SessionCheckOn` `refresh` whoever verifies access tokens without reading the sessions " +
+					"goes on accepting them for `AccessTokenTTL` after the session ended. A reset after a theft is " +
+					"the case that matters most, and it is the one that said nothing. The event lets a resource " +
+					"server or a gateway keep a list of ended sessions and refuse their tokens in seconds.",
+			},
+			{
 				ID:        "totp-setup-omits-qrcode",
 				Title:     "`2fa/setup` omits the QR code",
 				Surface:   "`POST <prefix>/2fa/setup`",
@@ -1591,7 +1618,9 @@ func CompatibilityNotes() APICompatibilityNotes {
 							"and this port has the obvious call site for several — " +
 							"`identity.tenant.created` next to `Service.CreateTenant`, " +
 							"`identity.user.linked` next to the account-linking routes. None is " +
-							"raised. The three remaining development-line points are in its " +
+							"raised, except that `identity.session.revoked` is when the instance opts in " +
+							"(`session-revoked-events-are-an-option`). The three remaining " +
+							"development-line points are in its " +
 							"`AuthConfigurator`, an imperative facade over its routers that this " +
 							"port has no counterpart for and will not grow one for: the facade " +
 							"offered here is `auth.Auth`, whose surface is the routes. " +

@@ -950,7 +950,10 @@ func (a *Auth) LogoutAccessToken(ctx context.Context, accessToken string) error 
 	return a.service.LogoutAccessToken(ctx, accessToken)
 }
 
-// LogoutAccessToken revokes the session named by an access token's sid claim.
+// LogoutAccessToken revokes the session named by an access token's sid claim
+// and raises the logout's event, identity.auth.logout, as Logout does: it is
+// the same route answering, and the source's one publication there reads the
+// session off the access token itself (node-auth auth.router.ts:692).
 func (s *Service) LogoutAccessToken(ctx context.Context, accessToken string) error {
 	claims, err := s.parseToken(accessToken, "access")
 	if err != nil {
@@ -959,7 +962,17 @@ func (s *Service) LogoutAccessToken(ctx context.Context, accessToken string) err
 	if strings.TrimSpace(claims.Sid) == "" {
 		return ErrSessionNotFound
 	}
-	return s.RevokeSessionByID(ctx, claims.Sid)
+	store, ok := s.sessions.(SessionAdminStore)
+	if !ok {
+		return ErrFeatureNotSupported
+	}
+	if err := store.RevokeSessionByID(ctx, claims.Sid); err != nil {
+		return err
+	}
+	s.publish(ctx, func() Event {
+		return Event{Name: EventAuthLogout, UserID: claims.Sub, SessionID: claims.Sid}
+	})
+	return nil
 }
 
 // DecodeOptionalJSONBody decodes r's JSON body into dst, treating an absent or
